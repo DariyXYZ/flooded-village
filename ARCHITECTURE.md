@@ -76,7 +76,10 @@ load ──► newGame()
           │  delivered ≥ GOAL  or  no logs left anywhere
           ▼
      WON  (won = true) → drain 0→1 over 10 s: lake east of the dam dries into puddles,
-          houses settle, boat sinks, camera pulls back, outro text fades in
+          houses settle, boat sits on its folded legs, camera pulls back, outro text fades in
+          ▼
+     SPIDER (spider.st 1→4, updateSpider replaces updateBoat): 2.5 s after the outro the camera
+          returns, legs twitch, unfold one by one, body rises → WASD walking on the dry bed
 ```
 
 Key state variables: `frozen`, `intro.on/step/hold`, `won`, `drain`, `delivered`, `boat.cargo`, `boat.spill`, `boat.tip`.
@@ -174,6 +177,12 @@ Each house has `refl` (EdgesGeometry line segments, mirrored `scale.y = −1`) a
 ### Shore (`plantShore`, once at load)
 - Puddles (`pudU`, 64) → boulder spots (no grass on them, ring of tall grass around) → grass tufts in 14×14 InstancedMesh chunks (view-culled), placed by domain-warped fbm (density, height, tall/short), each with its own lean and non-uniform scale → sticks/pebbles.
 - **Not re-run on R** (shore stays the same across games; only city, logs, rocks, dam stack, lakebed are rebuilt).
+
+### Spider legs (`updateSpider`)
+- 8 legs × 3 segments (`LEG_L`), persistent meshes in `spider.g` (not per game; `resetSpider()` in `newGame()` only hides them). Folded flat like a pocket ruler under the hull (`FOLD_TH`) — hidden while there is water.
+- Pose = azimuth `a` + three segment pitches; `poseLeg` is FK, `ikLeg` solves hip→foot with the tarsus fixed near-vertical (`LEG_TH3`) and the knee up. Unfold blends folded params → IK params of the rest foot (`restFoot`), tibia swings up over the top.
+- Walk: `walkBody` (W/S/A/D, houses/rocks push out, clamp east of the dam and to an ellipse), `gait` — alternating tetrapods (`grp`), arc steps with velocity lead; feet are pushed out of house footprints.
+- Leg material writes alpha **.3** (no outlines — thin legs would turn black and vanish on the dark bed).
 
 ### Intro & speech bubble
 - `drawBubble(text)` draws into a tiny canvas (`#bubble`) at 1 px = 2 physical px, superellipse "pillow" with a random tail, Times-like serif text, then **hard-thresholds every pixel to black/white** (no grey). White threshold 225 keeps thin serifs.

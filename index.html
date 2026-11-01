@@ -1423,9 +1423,9 @@ function updateBoat(dt) {
   }
   boat.roll = roll;
   const bob = Math.sin(time * 1.7) * 0.012;
-  const sink = Math.min(1, drain * 1.6);           // вода ушла — кораблик ложится на дно с креном
-  boat.g.position.set(boat.x, -0.02 + bob * (1 - sink) - .2 * sink, boat.z);
-  boat.g.rotation.set(roll * (1 - sink) + .26 * sink, boat.yaw, .05 * sink, 'YXZ');
+  const sink = Math.min(1, drain * 1.6);           // вода уходит — качка стихает, дальше кораблик садится на сложенные ноги (updateSpider)
+  boat.g.position.set(boat.x, -0.02 + bob * (1 - sink), boat.z);
+  boat.g.rotation.set(roll * (1 - sink), boat.yaw, 0, 'YXZ');
 }
 
 // камера мягко едет за корабликом
@@ -1442,7 +1442,16 @@ function followCam(dt) {
   sun.target.position.copy(snapT);
   snapT.addScaledVector(SUN_DIR, controls.target.dot(SUN_DIR));
   sun.position.copy(snapT).addScaledVector(SUN_DIR, 70);
-  if (won && drain > .35) {
+  if (spider.st >= 2 && !spider.cam) {               // кораблик проснулся — камера возвращается к нему
+    endTarget.set(boat.x, 0, boat.z); endCam.copy(endTarget).add(CAM_OFF);
+    const sc = sun.shadow.camera, ease = Math.min(1, 1.6 * dt);
+    if (sc.right !== 54 && camera.position.distanceTo(controls.target) < 48) { Object.assign(sc, { left: -54, right: 54, top: 54, bottom: -54 }); sc.updateProjectionMatrix(); }
+    controls.target.lerp(endTarget, ease);
+    camera.position.lerp(endCam, ease);
+    if (spider.st === 4 && camera.position.distanceTo(endCam) < .3) { spider.cam = true; controls.maxDistance = 46; }
+    return;
+  }
+  if (won && drain > .35 && spider.st < 2) {
     const k = sstep(.35, 1, drain) , ease = Math.min(1, 1.2 * dt);
     endTarget.set(mix(boat.x, -8, k), 0, mix(boat.z, 0, k));
     endCam.copy(endTarget).addScaledVector(CAM_OFF, 1 + k * 1.1);
@@ -1458,6 +1467,177 @@ function followCam(dt) {
   camDelta.set(boat.x - controls.target.x, 0, boat.z - controls.target.z).multiplyScalar(Math.min(1, 3 * dt));
   controls.target.add(camDelta);
   camera.position.add(camDelta);
+}
+
+// ---------- паучьи ноги: всю игру сложены «линейкой» под днищем, вода ушла — раскладываются, и по дну можно ходить ----------
+const LEG_L = [.95, 1.15, .5];          // бедро, голень, лапка
+const LEG_TH3 = -1.4;                   // стоя лапка почти отвесно вниз
+const LEG_A = [.7, 1.25, 1.85, 2.45];   // азимут стопы от носа (на своём борту), спереди назад
+const LEG_R = 1.55;                     // вылет стопы от центра
+const LEG_H = 1.1;                      // высота днища на ногах
+const KNEEL_H = .1;                     // днище, лежащее на сложенных ногах
+const FOLD_TH = [-.07, Math.PI + .04, -.05];   // сложено: бедро назад, голень вперёд, лапка назад — гармошкой
+const WAKE_T = 2.4, UNFOLD_T = 3.3;
+// ноги без контура (alpha .3): тонкие, иначе чёрные рёбра съедят их целиком, а на тёмном дне их не видно
+const legMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+legMat.onBeforeCompile = sh => {
+  blackShadows(sh);
+  sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', 'gl_FragColor = vec4(outgoingLight, .3);');
+};
+const segGeo = (r0, r1, l) => { const g = new THREE.CylinderGeometry(r1, r0, l, 6); g.translate(0, l / 2, 0); return g; };
+const LEG_GEO = [segGeo(.075, .055, LEG_L[0]), segGeo(.06, .04, LEG_L[1]), segGeo(.04, .008, LEG_L[2])];
+const KNOT_GEO = new THREE.IcosahedronGeometry(.085, 0);
+const spider = { st: 0, t: 0, wait: 0, cam: false, h: 0, v: 0, w: 0, turn: 0, busy: false, say: 0, g: new THREE.Group(), legs: [] };
+scene.add(spider.g);
+for (let j = 0; j < 4; j++) for (const s of [1, -1]) {
+  const segs = LEG_GEO.map(g => new THREE.Mesh(g, legMat)), knots = [0, 1].map(() => new THREE.Mesh(KNOT_GEO, legMat));
+  knots[1].scale.setScalar(.65);
+  for (const m of [...segs, ...knots]) { m.castShadow = m.receiveShadow = true; spider.g.add(m); }
+  spider.legs.push({ j, s, segs, knots, grp: (j + (s > 0 ? 0 : 1)) % 2,   // две четвёрки шагают по очереди
+    hip: new THREE.Vector3(.22 - .14 * j, .02, s * (.15 - .03 * j)),       // в координатах кораблика, под днищем
+    fold: j < 2 ? Math.PI : 0,                                             // передние сложены назад, задние вперёд
+    hw: new THREE.Vector3(), foot: new THREE.Vector3(), rest: new THREE.Vector3(), from: new THREE.Vector3(), to: new THREE.Vector3(), st: -1 });
+}
+spider.g.visible = false;
+
+const UP = new THREE.Vector3(0, 1, 0), legH = new THREE.Vector3(), legD = new THREE.Vector3(), legP = new THREE.Vector3();
+// поза ноги: a — азимут от носа, th — наклоны трёх звеньев к горизонту в вертикальной плоскости ноги
+function poseLeg(L, a, th) {
+  const c = Math.cos(boat.yaw), sn = Math.sin(boat.yaw), ca = Math.cos(a), sa = Math.sin(a) * L.s;
+  legH.set(c * ca + sn * sa, 0, -sn * ca + c * sa);
+  legP.copy(L.hw);
+  for (let i = 0; i < 3; i++) {
+    legD.copy(legH).multiplyScalar(Math.cos(th[i])).addScaledVector(UP, Math.sin(th[i]));
+    L.segs[i].position.copy(legP);
+    L.segs[i].quaternion.setFromUnitVectors(UP, legD);
+    legP.addScaledVector(legD, LEG_L[i]);
+    if (i < 2) L.knots[i].position.copy(legP);
+  }
+}
+// обратная кинематика: лапка отвесно, колено бедра — вверх, как у паука
+function ikLeg(L, foot) {
+  const hip = L.hw, vx = foot.x - hip.x, vz = foot.z - hip.z, r = Math.hypot(vx, vz), dy = foot.y - hip.y;
+  const c = Math.cos(boat.yaw), sn = Math.sin(boat.yaw);
+  const a = Math.atan2((vx * sn + vz * c) * L.s, vx * c - vz * sn);
+  const ax = r - LEG_L[2] * Math.cos(LEG_TH3), ay = dy - LEG_L[2] * Math.sin(LEG_TH3);
+  const [l1, l2] = LEG_L, D = Math.min(l1 + l2 - 1e-3, Math.max(l2 - l1 + 1e-3, Math.hypot(ax, ay)));
+  const t1 = Math.atan2(ay, ax) + Math.acos(Math.max(-1, Math.min(1, (l1 * l1 + D * D - l2 * l2) / (2 * l1 * D))));
+  return [a, t1, Math.atan2(ay - l1 * Math.sin(t1), ax - l1 * Math.cos(t1)), LEG_TH3];
+}
+function restFoot(L, out, lead = 0) {
+  const c = Math.cos(boat.yaw), sn = Math.sin(boat.yaw), ca = Math.cos(LEG_A[L.j]), sa = Math.sin(LEG_A[L.j]) * L.s;
+  out.set(boat.x + LEG_R * (c * ca + sn * sa) + c * lead, 0, boat.z + LEG_R * (-sn * ca + c * sa) - sn * lead);
+  for (const o of blocks) {                         // на крышу не встаёт — переступает рядом
+    if (Math.hypot(o.x - out.x, o.z - out.z) > o.len / 2 + 1) continue;
+    const [a1, a2] = o.ends(), q = ptSeg(out, a1, a2), l = Math.hypot(out.x - q.x, out.z - q.z) || 1e-4, pen = HALF_W + .15 - l;
+    if (pen > 0) { out.x += (out.x - q.x) / l * pen; out.z += (out.z - q.z) / l * pen; }
+  }
+  return out;
+}
+// ходьба: корпус едет по WASD, дома и камни отталкивают, дальше дамбы и края мира не уйти
+function walkBody(dt) {
+  const fw = (keys.KeyW ? 1 : 0) - (keys.KeyS ? .5 : 0), steer = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
+  spider.v += (fw * 2.6 - spider.v) * Math.min(1, 3 * dt);
+  spider.w += (steer * 1.9 - spider.w) * Math.min(1, 5 * dt);
+  boat.yaw += spider.w * dt;
+  const p = { x: boat.x + Math.cos(boat.yaw) * spider.v * dt, z: boat.z - Math.sin(boat.yaw) * spider.v * dt };
+  for (const o of blocks) {
+    if (Math.hypot(o.x - p.x, o.z - p.z) > o.len / 2 + 1.5) continue;
+    const [a1, a2] = o.ends(), q = ptSeg(p, a1, a2), l = Math.hypot(p.x - q.x, p.z - q.z) || 1e-4, pen = HALF_W + .6 - l;
+    if (pen > 0) { p.x += (p.x - q.x) / l * pen; p.z += (p.z - q.z) / l * pen; }
+  }
+  pushOutRocks(p, .6);
+  p.x = Math.max(p.x, DAM_WALL + 1.5);
+  const e = Math.hypot(p.x / 62, p.z / 46); if (e > 1) { p.x /= e; p.z /= e; }
+  boat.x = p.x; boat.z = p.z;
+}
+// походка: шагает одна четвёрка, потом другая; стопа летит дугой туда, где ей стоять с упреждением по скорости
+function gait(dt) {
+  const sp = Math.abs(spider.v) + Math.abs(spider.w) * .8, thr = sp > .1 ? .42 : .14;
+  const dur = Math.max(.17, .3 - sp * .04), want = [false, false];
+  let busy = false;
+  for (const L of spider.legs) {
+    restFoot(L, L.rest, spider.v * .22);
+    if (L.st >= 0) {
+      L.st = Math.min(1, L.st + dt / dur);
+      L.foot.lerpVectors(L.from, L.to, sstep(0, 1, L.st));
+      L.foot.y = Math.sin(Math.PI * L.st) * .32;
+      if (L.st >= 1) { L.st = -1; L.foot.y = 0; } else busy = true;
+    } else if (L.foot.distanceTo(L.rest) > thr) want[L.grp] = true;
+  }
+  if (busy) return true;
+  if (spider.busy) { spider.turn ^= 1; spider.busy = false; }   // четвёрка отшагала — очередь другой
+  if (!want[spider.turn] && want[spider.turn ^ 1]) spider.turn ^= 1;
+  if (want[spider.turn]) for (const L of spider.legs) if (L.grp === spider.turn && L.foot.distanceTo(L.rest) > thr * .5) {
+    L.st = 0; L.from.copy(L.foot); L.to.copy(L.rest); spider.busy = true;
+  }
+  return spider.busy;
+}
+const bump = (t, t0, d) => t > t0 && t < t0 + d ? Math.sin(Math.PI * (t - t0) / d) : 0;
+// 1 — сел на сложенные ноги, 2 — камера возвращается, ноги вздрагивают, 3 — раскладываются, 4 — ходит
+function updateSpider(dt) {
+  if (!spider.st) {
+    if (!won || drain < .3) return false;
+    spider.st = 1; spider.t = 0; spider.h = boat.g.position.y;
+  }
+  spider.t += dt;
+  let roll = 0, pitch = 0;
+  if (spider.st === 1) {
+    spider.h += (KNEEL_H - spider.h) * Math.min(1, 4 * dt);
+    if (outroShown && (spider.wait += dt) > 2.5) { spider.st = 2; spider.t = 0; document.getElementById('outro').style.opacity = 0; }
+  } else if (spider.st === 2) {
+    roll = Math.sin(spider.t * 47) * .025 * (bump(spider.t, 1.2, .3) + bump(spider.t, 1.75, .3));   // вздрагивает
+    if (spider.t > WAKE_T) {
+      spider.st = 3; spider.t = 0;
+      for (const L of spider.legs) restFoot(L, L.rest);
+    }
+  } else if (spider.st === 3) {
+    const k = sstep(1, UNFOLD_T - .3, spider.t);
+    spider.h = mix(KNEEL_H, LEG_H, k) + Math.sin(spider.t * 9) * .06 * k * (1 - sstep(UNFOLD_T - .3, UNFOLD_T + .6, spider.t));
+    if (spider.t > UNFOLD_T) {
+      spider.st = 4; spider.t = 0;
+      for (const L of spider.legs) { L.foot.copy(L.rest); L.st = -1; }
+      drawBubble('it had legs all along'); bubble.style.opacity = 1; spider.say = 3.5;
+    }
+  } else {
+    walkBody(dt);
+    const busy = gait(dt);
+    spider.h += (LEG_H - (busy ? .07 : 0) + Math.sin(time * 2.1) * .02 - spider.h) * Math.min(1, 6 * dt);
+    roll = -spider.w * .06; pitch = -spider.v * .025;
+    if (spider.say > 0 && (spider.say -= dt) <= 0) bubble.style.opacity = 0;
+    bubbleP.set(boat.x, spider.h + 1, boat.z).project(camera);
+    bubble.style.left = ((bubbleP.x + 1) / 2 * innerWidth) + 'px';
+    bubble.style.top = ((1 - bubbleP.y) / 2 * innerHeight) + 'px';
+  }
+  boat.g.position.set(boat.x, spider.h, boat.z);
+  boat.g.rotation.set(roll, boat.yaw, pitch, 'YXZ');
+  boat.g.updateMatrixWorld(true);
+  spider.g.visible = spider.h > .03;
+  spider.legs.forEach((L, i) => {
+    boat.g.localToWorld(L.hw.copy(L.hip));
+    if (spider.st === 4) { const t = ikLeg(L, L.foot); poseLeg(L, t[0], t.slice(1)); return; }
+    const th = [...FOLD_TH];
+    let a = L.fold;
+    if (spider.st === 2) {                           // пара ног дёргается во сне
+      const tw = i === 0 ? bump(spider.t, 1.2, .35) : i === 5 ? bump(spider.t, 1.75, .35) : i === 3 ? bump(spider.t, 2.05, .3) : 0;
+      th[1] -= .5 * tw; th[2] -= .4 * tw;
+    } else if (spider.st === 3) {                    // спереди назад, борта по очереди: голень взлетает вверх и переходит наружу на землю
+      const k = clamp01((spider.t - i * .2) / 1.2);
+      if (k > 0) {
+        const t = ikLeg(L, L.rest);
+        a = mix(a, t[0], sstep(0, .6, k));
+        th[0] = mix(th[0], t[1], sstep(.1, .9, k));
+        th[1] = mix(th[1], t[2], sstep(0, .75, k));
+        th[2] = mix(th[2], t[3], sstep(.3, 1, k));
+      }
+    }
+    poseLeg(L, a, th);
+  });
+  return true;
+}
+function resetSpider() {
+  Object.assign(spider, { st: 0, t: 0, wait: 0, cam: false, v: 0, w: 0, turn: 0, busy: false, say: 0 });
+  spider.g.visible = false;
 }
 
 // ---------- заставка: из чёрной воды всплывают брёвна, пока мир строится за кадром ----------
@@ -1891,7 +2071,7 @@ function newGame() {
   planCity();
   boat.g.visible = false; bubble.style.opacity = 0; intro.on = false; closeShop(); resetShop(); resetTags();
   startSplash();
-  outroShown = false; document.getElementById('outro').style.opacity = 0;
+  outroShown = false; document.getElementById('outro').style.opacity = 0; resetSpider();
   controls.maxDistance = 46;
   controls.target.set(BOAT_START.x, 0, BOAT_START.z); camera.position.copy(controls.target).add(CAM_OFF);
   Object.assign(sun.shadow.camera, { left: -54, right: 54, top: 54, bottom: -54 }); sun.shadow.camera.updateProjectionMatrix();
@@ -2010,7 +2190,7 @@ function frame() {
   }
   updateIntro(dt);
   updateShop(dt);
-  updateBoat(dt);
+  if (!updateSpider(dt)) updateBoat(dt);
   reflU.uTime.value = time;
   followCam(dt);
   updateTags(dt);
@@ -2022,7 +2202,7 @@ function frame() {
   });
   {
     const dx = Math.cos(boat.yaw) * 0.3, dz = -Math.sin(boat.yaw) * 0.3;
-    if (boat.g.visible) segU[blocks.length].set(boat.x - dx, boat.z - dz, boat.x + dx, boat.z + dz);
+    if (boat.g.visible && spider.st < 3) segU[blocks.length].set(boat.x - dx, boat.z - dz, boat.x + dx, boat.z + dz);
     else segU[blocks.length].set(1e4, 1e4, 1e4, 1e4);
     infoU[blocks.length].set(0.16, -100, 0, 0);
   }

@@ -23,6 +23,7 @@ The dam has burst. A village of long-roofed houses stands half under water, and 
 - **Earn coins.** Every log you unload pays 100–150 coins. The counter over the dam shows how many logs are in.
 - **Upgrade the boat.** Sail to the little shop with the pennant and press `S`. Three ticket-shaped upgrades: cargo chains (1200), bigger deck (1500), stronger engine (2400). Buying one tears the stub off the ticket.
 - **Goal:** 100 logs on the dam.
+- **After the water is gone** — wait a little. The boat has a secret, and the dry lakebed is yours to walk (`W` `A` `S` `D`).
 
 ## Controls
 
