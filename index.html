@@ -1570,8 +1570,9 @@ const LEG_A = [.7, 1.25, 1.85, 2.45];   // азимут стопы от носа
 const LEG_R = 1.85;                     // вылет стопы от центра
 const LEG_H = 1.35;                     // высота днища на ногах
 const KNEEL_H = .1;                     // днище, лежащее на сложенных ногах
-const FOLD_TH = [-.07, Math.PI + .04, -.05];   // сложено: бедро назад, голень вперёд, лапка назад — гармошкой
-const WAKE_T = 2.4, UNFOLD_T = 3.3;
+const FOLD_TH = [-.03, Math.PI + .02, -.02];   // сложено: бедро назад, голень вперёд, лапка назад — гармошкой
+const FOLD_E = .22;                     // сложенные звенья втянуты телескопом — гармошка целиком прячется под днищем
+const WAKE_T = 2.4, UNFOLD_T = 7;       // ноги выдвигаются по одной, медленно
 // ноги без контура (alpha .3): тонкие, иначе чёрные рёбра съедят их целиком, а на тёмном дне их не видно
 const legMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
 legMat.onBeforeCompile = sh => {
@@ -1621,7 +1622,7 @@ spider.g.visible = false;
 const UP = new THREE.Vector3(0, 1, 0), legH = new THREE.Vector3(), legD = new THREE.Vector3(), legP = new THREE.Vector3();
 const legS = new THREE.Vector3(), legZ = new THREE.Vector3(), legM = new THREE.Matrix4();
 // поза ноги: a — азимут от носа, th — наклоны трёх звеньев к горизонту в вертикальной плоскости ноги
-function poseLeg(L, a, th) {
+function poseLeg(L, a, th, e = 1) {   // e — насколько выдвинуты звенья (телескоп)
   const c = Math.cos(boat.yaw), sn = Math.sin(boat.yaw), ca = Math.cos(a), sa = Math.sin(a) * L.s;
   legH.set(c * ca + sn * sa, 0, -sn * ca + c * sa);
   legP.copy(L.hw);
@@ -1630,7 +1631,8 @@ function poseLeg(L, a, th) {
     L.segs[i].position.copy(legP);
     legS.crossVectors(UP, legH).normalize(); legZ.crossVectors(legS, legD);   // базис: изгибы звена лежат в плоскости ноги
     L.segs[i].quaternion.setFromRotationMatrix(legM.makeBasis(legS, legD, legZ));
-    legP.addScaledVector(legD, LEG_L[i]);
+    L.segs[i].scale.y = e;
+    legP.addScaledVector(legD, LEG_L[i] * e);
     if (i < 2) L.knots[i].position.copy(legP);
   }
 }
@@ -1727,8 +1729,8 @@ function updateSpider(dt) {
       for (const L of spider.legs) restFoot(L, L.rest);
     }
   } else if (spider.st === 3) {
-    const k = sstep(1, UNFOLD_T - .3, spider.t);
-    spider.h = mix(KNEEL_H, LEG_H, k) + Math.sin(spider.t * 9) * .06 * k * (1 - sstep(UNFOLD_T - .3, UNFOLD_T + .6, spider.t));
+    const k = sstep(3.2, UNFOLD_T - .2, spider.t);   // корпус поднимается, когда ноги уже уперлись
+    spider.h = mix(KNEEL_H, LEG_H, k) + Math.sin(spider.t * 3.5) * .025 * k * (1 - sstep(UNFOLD_T - .6, UNFOLD_T + .4, spider.t));
     if (spider.t > UNFOLD_T) {
       spider.st = 4; spider.t = 0;
       for (const L of spider.legs) { L.foot.copy(L.rest); L.st = -1; }
@@ -1764,26 +1766,27 @@ function updateSpider(dt) {
     if (spider.st === 4) { const t = ikLeg(L, L.foot); poseLeg(L, t[0], t.slice(1)); return; }
     const th = [...FOLD_TH];
     let a = L.fold;
-    if (spider.st >= 5) {                            // обратно под днище: сзади вперёд
-      const k = clamp01((spider.t - (7 - i) * .12) / 1.4);
+    if (spider.st >= 5) {                            // обратно под днище: сзади вперёд, звенья втягиваются
+      const k = clamp01((spider.t - (7 - i) * .12) / 1.6);
       a = mix(L.p0[0], a, sstep(.3, 1, k));
       for (let j = 0; j < 3; j++) th[j] = mix(L.p0[j + 1], th[j], sstep(j === 1 ? 0 : .2, 1, k));
-      poseLeg(L, a, th); return;
+      poseLeg(L, a, th, mix(1, FOLD_E, sstep(.35, 1, k))); return;
     }
     if (spider.st === 2) {                           // пара ног дёргается во сне
       const tw = i === 0 ? bump(spider.t, 1.2, .35) : i === 5 ? bump(spider.t, 1.75, .35) : i === 3 ? bump(spider.t, 2.05, .3) : 0;
       th[1] -= .5 * tw; th[2] -= .4 * tw;
-    } else if (spider.st === 3) {                    // спереди назад, борта по очереди: голень взлетает вверх и переходит наружу на землю
-      const k = clamp01((spider.t - i * .2) / 1.2);
+    } else if (spider.st === 3) {                    // спереди назад, борта по очереди: нога выдвигается из-под днища, разворачивается наружу и бережно ставит стопу
+      const k = clamp01((spider.t - .4 - i * .3) / 2.6);
       if (k > 0) {
         const t = ikLeg(L, L.rest);
-        a = mix(a, t[0], sstep(0, .6, k));
-        th[0] = mix(th[0], t[1], sstep(.1, .9, k));
-        th[1] = mix(th[1], t[2], sstep(0, .75, k));
-        th[2] = mix(th[2], t[3], sstep(.3, 1, k));
+        a = mix(a, t[0], sstep(.1, .6, k));
+        th[0] = mix(th[0], t[1], sstep(.2, .85, k));
+        th[1] = mix(th[1], t[2], sstep(.15, .8, k));
+        th[2] = mix(th[2], t[3], sstep(.5, 1, k));
+        return poseLeg(L, a, th, mix(FOLD_E, 1, sstep(0, .7, k)));
       }
     }
-    poseLeg(L, a, th);
+    poseLeg(L, a, th, spider.st >= 4 ? 1 : FOLD_E);
   });
   syncSpiderRefl();
   return true;

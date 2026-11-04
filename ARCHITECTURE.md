@@ -195,7 +195,7 @@ Each house has `refl` (EdgesGeometry line segments, mirrored `scale.y = −1`) a
 
 ### Spider legs (`updateSpider`)
 - 8 legs × 3 segments (`LEG_L`), persistent meshes in `spider.g` (not per game; `resetSpider()` in `newGame()` only hides them). Folded flat like a pocket ruler under the hull (`FOLD_TH`) — hidden while there is water.
-- Pose = azimuth `a` + three segment pitches; `poseLeg` is FK, `ikLeg` solves hip→foot with the tarsus fixed near-vertical (`LEG_TH3`) and the knee up. Unfold blends folded params → IK params of the rest foot (`restFoot`), tibia swings up over the top.
+- Pose = azimuth `a` + three segment pitches; `poseLeg` is FK, `ikLeg` solves hip→foot with the tarsus fixed near-vertical (`LEG_TH3`) and the knee up. Unfold blends folded params → IK params of the rest foot (`restFoot`), tibia swings up over the top. Segments are telescopic (`poseLeg(..., e)` scales each segment's length): folded at `FOLD_E` = .22 the whole accordion hides under the hull; over `UNFOLD_T` = 7 s each leg (0.3 s apart, 2.6 s each) extends, swings out and sets the foot down last, and the body rises only after the legs are planted. Folding back (st 5) retracts them the same way.
 - Walk: `walkBody` (W/S/A/D, houses/rocks push out, clamp east of the dam and to an ellipse), `gait` — alternating tetrapods (`grp`), arc steps with velocity lead; feet are pushed out of house footprints.
 - Leg material writes alpha **.3** (no outlines — thin legs would turn black and vanish on the dark bed).
 - Leg segments are `crookedGeo` (thin faceted tubes with kinks and welded "seams", Bourgeois's *Maman* as reference), oriented by a basis so the bends stay in the leg plane; each leg has its own seed.
