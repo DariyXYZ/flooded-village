@@ -85,9 +85,11 @@ load ──► newGame()
           │  after the spider, push apart, bump it (spider.px/pz) and recoil
           │  S at the dam (boss.damNear) → breakDam()
           ▼
-     FLOOD (boss.st 2) a wave front `flood` runs from the dam east over FLOOD_T = 7 s. West of it the lake is
-          water again (shader: dr = uDrain·smoothstep(uFront−6, uFront, x); JS twin `drainAt(x)`).
-          Stack logs hop out, then ride the front to free spots; houses ride it back to hx/hz, legs retract;
+     FLOOD (boss.st 2) a wave front `flood` runs from the dam east over FLOOD_T = 11 s (sstep^.7: soft start,
+          slows to the east). West of it the lake is water again (shader: dr = uDrain·smoothstep(uFront−6, uFront, x);
+          JS twin `drainAt(x)`). Stack logs slide off one by one (top rows first, `wait`), settle on the water and
+          float to free spots over `dur` (time-based, never ahead of the front); houses start when the front reaches
+          them and float back to hx/hz the same way, legs retract. finishFlood() waits until every `k` = 1;
           spider.st 5 folds the legs, st 6 = boat afloat; the camera follows the front
           ▼
      finishFlood() → flying logs become 100 new `Log`s, delivered = 0, won = false, drain = 0,

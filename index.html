@@ -1833,7 +1833,7 @@ const hlegs = [0, 1].map(() => {
   m.count = 0; m.castShadow = true; m.frustumCulled = false; scene.add(m); return m;
 });
 const ROOF_W = HALF_W + .3;             // полуширина крыши со свесом: ближе дома не сходятся
-const FLOOD_T = 7;                      // за сколько секунд волна от дамбы доходит до восточного берега
+const FLOOD_T = 11;                     // за сколько секунд волна от дамбы доходит до восточного берега
 let flood = -1e4;                       // x фронта волны после слома дамбы; -1e4 — волны нет
 const drainAt = x => drain * sstep(flood - 6, flood, x);   // как в шейдере воды: за фронтом уже вода
 const boss = { st: 0, t: 0, near: false, damNear: false, say: 0, camBack: false, groups: [], legs: [], flying: [] };
@@ -1875,10 +1875,14 @@ function breakDam() {
   blocks.forEach((b, i) => { b.x = cur[i][0]; b.z = cur[i][1]; });
   stack.forEach((m, i) => {
     const o = spots[i] || { x: rr(CH_END + 4, 0), z: rr(-6, 6) };
-    boss.flying.push({ m, x: m.position.x, y: m.position.y, z: m.position.z, vx: rr(1, 4), vy: rr(2, 5.5), vz: rr(-1.5, 1.5), wx: rr(-5, 5),
-                       sx: 0, sz: 0, tx: o.x, tz: o.z, hop: true, ph: R() * 6.28, rx: 0 });
+    const p = m.position;                          // верхние ряды сползают первыми, нижние — следом
+    boss.flying.push({ m, x: p.x, y: p.y, z: p.z, sx: p.x, sy: p.y, sz: p.z, tx: o.x, tz: o.z, ph: R() * 6.28,
+                       wait: (.8 - p.y) * 1.6 + rr(0, 1.2), ft: -1, k: 0, dur: 3.5 + Math.hypot(o.x - p.x, o.z - p.z) / 12 });
   });
-  for (const g of boss.groups) for (const b of g.bs) { b.sx = b.x; b.sz = b.z; }
+  for (const g of boss.groups) {
+    for (const b of g.bs) { b.sx = b.x; b.sz = b.z; }
+    const b = g.bs[0]; g.ft = -1; g.k = 0; g.dur = 3.5 + Math.hypot(b.hx - b.sx, b.hz - b.sz) / 5;
+  }
   spider.say = 0; bubble.style.opacity = 0;
 }
 // волна дошла до берега: брёвна снова в игре, дома на местах, кораблик плывёт — круг начинается заново
@@ -1905,7 +1909,7 @@ function updateBoss(dt) {
   if (!boss.st) return;
   boss.t += dt;
   const moving = boss.st === 1;
-  if (!moving) flood = DAM_X + (RX + 16 - DAM_X) * (1 - (1 - Math.min(1, boss.t / FLOOD_T)) ** 2);   // быстро у дамбы, к востоку стихает
+  if (!moving) flood = DAM_X + (RX + 16 - DAM_X) * sstep(0, 1, boss.t / FLOOD_T) ** .7;   // плавно трогается у дамбы, к востоку стихает
   for (const g of boss.groups) {
     if (moving) {
       if ((g.wait -= dt) > 0) continue;
@@ -1918,9 +1922,14 @@ function updateBoss(dt) {
       }
       for (const b of g.bs) { b.x += g.vx * dt; b.z += g.vz * dt; }
     } else {                                         // волна подхватывает дом и несёт на его место
-      const b = g.bs[0], kx = Math.min(b.sx, b.hx) - 3, k = sstep(0, 1, (flood - kx) / (Math.abs(b.hx - b.sx) + 12));
-      if (flood > kx) g.up = Math.max(0, g.up - dt / .8);
-      const dx = mix(b.sx, b.hx, k) - b.x, dz = mix(b.sz, b.hz, k) - b.z, rock = Math.sin(k * Math.PI);
+      // вода дошла — ножки поджимаются, дом всплывает и неспешно плывёт домой; вперёд воды не уходит
+      const b = g.bs[0];
+      if (g.ft < 0 && flood > Math.min(b.sx, b.hx) - 3) g.ft = 0;
+      if (g.ft >= 0) { g.ft += dt; g.up = Math.max(0, g.up - dt / 1.6); }
+      const k = g.k = g.ft < 0 ? 0 : sstep(0, 1, (g.ft - .6) / g.dur);
+      let tx = mix(b.sx, b.hx, k);
+      if (b.hx > b.sx) tx = Math.min(tx, Math.max(b.sx, flood - 2));
+      const dx = tx - b.x, dz = mix(b.sz, b.hz, k) - b.z, rock = Math.sin(k * Math.PI);
       for (const o of g.bs) { o.x += dx; o.z += dz; o.mesh.rotation.z = rock * Math.sin(time * 3 + o.phase) * .07; }
     }
     for (const b of g.bs) b.lift = g.up * HOUSE_H;
@@ -1991,23 +2000,20 @@ function updateBoss(dt) {
   }
   if (boss.legs.length) hlegs.forEach(m => { m.instanceMatrix.needsUpdate = true; });
   if (moving) return;
-  // брёвна: выстреливают из штабеля, падают, волна подхватывает и разносит по озеру — каждое к своему месту
+  // брёвна: по очереди сползают со штабеля на воду и плывут по озеру, каждое к своему месту, не обгоняя волну
   for (const f of boss.flying) {
     const m = f.m;
-    if (f.hop) {
-      f.vy -= 14 * dt;
-      f.x += f.vx * dt; f.y += f.vy * dt; f.z += f.vz * dt; m.rotation.x += f.wx * dt;
-      if (f.y <= .05 && f.vy < 0) { f.hop = false; f.y = .05; f.sx = f.x; f.sz = f.z; f.rx = Math.round(m.rotation.x / Math.PI) * Math.PI; }
-    } else {
-      const k = sstep(0, 1, (flood - (f.sx - 3)) / (f.tx - f.sx + 9)), arc = Math.sin(k * Math.PI);
-      f.x = mix(f.sx, f.tx, k); f.z = mix(f.sz, f.tz, k) + arc * Math.sin(f.ph) * 2.5;   // волна разносит веером
-      m.rotation.x += (f.rx - m.rotation.x) * Math.min(1, 6 * dt);
-      m.rotation.y += arc * Math.cos(f.ph) * 2 * dt;                                     // крутит в потоке
-      f.y = mix(.05, .03 + Math.sin(time * 1.3 + f.ph) * .02, 1 - drainAt(f.x));
-    }
+    if (f.ft < 0) { if ((f.wait -= dt) > 0) continue; f.ft = 0; }
+    f.ft += dt;
+    const u = sstep(0, 1, f.ft / 1.8), k = f.k = sstep(0, 1, (f.ft - 1) / f.dur), arc = Math.sin(k * Math.PI);
+    const x0 = f.sx + 1.4 * u;                                                          // съезжает со штабеля
+    f.x = Math.min(mix(x0, f.tx, k), Math.max(x0, flood - 1.5));
+    f.z = mix(f.sz, f.tz, k) + arc * Math.sin(f.ph) * 2.5;                              // волна разносит веером
+    m.rotation.y += arc * Math.cos(f.ph) * .7 * dt;                                     // поворачивает в потоке
+    f.y = mix(f.sy, mix(.05, .03 + Math.sin(time * 1.3 + f.ph) * .02, 1 - drainAt(f.x)), u);
     m.position.set(f.x, f.y, f.z);
   }
-  if (boss.t > FLOOD_T + .8) finishFlood();
+  if (boss.t > FLOOD_T + .8 && boss.flying.every(f => f.k >= 1) && boss.groups.every(g => g.k >= 1)) finishFlood();
 }
 function resetBoss() {
   Object.assign(boss, { st: 0, t: 0, near: false, damNear: false, say: 0, camBack: false, groups: [], legs: [], flying: [] });
