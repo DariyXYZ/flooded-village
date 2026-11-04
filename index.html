@@ -140,12 +140,16 @@ const renderer = new THREE.WebGLRenderer({ antialias: false });
 renderer.setPixelRatio(1);                    // размер буфера ставим сами, в физических пикселях — см. resize()
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.BasicShadowMap;   // жёсткие пиксельные края
+renderer.shadowMap.autoUpdate = false;            // обновляем сами — см. frame()
 document.body.appendChild(renderer.domElement);
 
 let pixel = 4;              // шаг растра halftone, в физических пикселях
-// доля разрешения, в которой рендерится сцена (растр и точки — всегда в полном). Слабая видеокарта → autoScale() снижает; ?q=0.5 — вручную
+// ступени качества (растр и точки — всегда в полном разрешении):
+// 0 — сцена в полном разрешении, тени 4096; 1 — сцена .75, тени 2048; 2 — сцена .5, тени 2048 и обновляются через кадр.
+// Слабая видеокарта → autoScale() спускается по ступеням; ?q=0.75 / ?q=0.5 — вручную
 const Q_URL = +new URLSearchParams(location.search).get('q');
-let rtScale = Q_URL > 0 ? Math.min(1, Math.max(.35, Q_URL)) : 1;
+let tier = Q_URL > 0 ? (Q_URL <= .5 ? 2 : Q_URL < 1 ? 1 : 0) : 0;
+let rtScale = Q_URL > 0 ? Math.min(1, Math.max(.35, Q_URL)) : [1, .75, .5][tier];
 const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
 
 const scene = new THREE.Scene();
@@ -165,7 +169,7 @@ const sun = new THREE.DirectionalLight(0xffffff, 3.4);
 const SUN_DIR = new THREE.Vector3(-6, 9, -3).normalize();
 sun.position.copy(SUN_DIR).multiplyScalar(40);
 sun.castShadow = true;
-sun.shadow.mapSize.set(4096, 4096);   // на финальном плане рамка теней расширяется (endShadow)
+sun.shadow.mapSize.setScalar(tier ? 2048 : 4096);   // на финальном плане рамка теней расширяется (endShadow)
 Object.assign(sun.shadow.camera, { left: -54, right: 54, top: 54, bottom: -54, near: 1, far: 160 });   // накрывает весь кадр — край теней за экраном
 sun.shadow.bias = -0.0015;
 sun.shadow.normalBias = 0.05;
@@ -2511,8 +2515,15 @@ function autoScale(raw) {
   if (Q_URL > 0 || raw > .2 || splash.show || document.hidden) return;
   perf.t += raw; if (raw > .04) perf.slow += raw;   // 30 fps (экраны 30 Гц, экономия батареи) — не повод
   if (perf.t < 3) return;
-  if (perf.slow / perf.t > .6 && rtScale > .5) { rtScale = rtScale > .75 ? .75 : .5; resize(); }
+  if (perf.slow / perf.t > .6 && tier < 2) setTier(tier + 1);
   perf.t = perf.slow = 0;
+}
+let shadowFrame = 0;
+function setTier(t) {
+  tier = t; rtScale = [1, .75, .5][t];
+  const ms = t ? 2048 : 4096;                      // очистка и растеризация 4096² каждый кадр — главная нагрузка теней на встроенной графике
+  if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.setScalar(ms); sun.shadow.map?.dispose(); sun.shadow.map = null; shadowFrame = 0; }
+  resize();
 }
 function step(dt) {
   time += dt;
@@ -2576,6 +2587,8 @@ function frame() {
   waterMat.uniforms.uTime.value = time;
 
   controls.update();
+  // на нижней ступени карта теней обновляется через кадр: матрица света хранится вместе с картой, поэтому тени не сдвигаются
+  renderer.shadowMap.needsUpdate = tier < 2 || !sun.shadow.map || (shadowFrame++ & 1) === 0;
   renderer.setRenderTarget(rt);
   if (splash.on) updateSplash(sim);
   renderer.render(splash.show ? splash.scene : scene, splash.show ? splash.cam : camera);
