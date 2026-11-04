@@ -241,6 +241,7 @@ Each house has `refl` (EdgesGeometry line segments, mirrored `scale.y = −1`) a
 - The shadow pass was about half of the scene's GPU time (clearing and rasterising 4096² every frame). `renderer.shadowMap.autoUpdate = false`; `frame()` sets `needsUpdate`. Skipping a frame is safe: the light matrix is stored together with the map, so stale shadows don't shift.
 - Grass: each 14×14 chunk is **one merged mesh** (`bakeTufts`, matrices baked into vertices, `aH` keeps the tuft-local height for the gradient) — ~150 meshes instead of ~750.
 - Bushes, pebbles, sticks: `cellInstances()` splits instances into 24×24 cells with real bounding spheres, so they are culled by the camera and the shadow camera. Pebbles use icosahedron detail 1, small bush lumps too. Triangles per frame (with shadow pass) 1.2M → ~0.4M.
+- Dam stack: one `stackIM` InstancedMesh (max 160). `stack` holds plain Object3D proxies (the flood animation moves them); `syncStack()` copies their matrices every frame. Near the dam this cut draw calls 176 → 80 — matters on CPU-bound machines (remote desktop, no real GPU).
 
 ## 10. Known open items
 

@@ -1000,17 +1000,26 @@ function buildDamRuins() {
   beam.castShadow = true;
   damGroup.add(beam);
 }
-const stack = [];
+// штабель — один InstancedMesh: сотня отдельных брёвен у дамбы давала +200 вызовов отрисовки (с тенью), на слабом CPU это рывки.
+// stack хранит лёгкие Object3D (позиция, поворот) — их же двигает волна в updateBoss; матрицы копируются в syncStack()
+const stack = [], STACK_MAX = 160;
+const stackIM = new THREE.InstancedMesh(stackGeo, blockMat, STACK_MAX);
+stackIM.count = 0; stackIM.frustumCulled = false;
+stackIM.castShadow = stackIM.receiveShadow = true;
+scene.add(stackIM);
+function syncStack() {
+  const n = Math.min(stack.length, STACK_MAX);
+  for (let i = 0; i < n; i++) { stack[i].updateMatrix(); stackIM.setMatrixAt(i, stack[i].matrix); }
+  stackIM.count = n; stackIM.instanceMatrix.needsUpdate = true;
+}
 function addToStack() {
   const i = stack.length, hw = chanHW(DAM_X + 1);
   const perLine = Math.floor((hw * 2 - .2) / 1.16), line = Math.floor(i / perLine), col = i % perLine;
-  const m = new THREE.Mesh(stackGeo, blockMat);
+  const m = new THREE.Object3D();
   m.position.set(DAM_X + .5 + (line % 4) * .29 + Math.floor(line / 4) * .14,
                  .04 + Math.floor(line / 4) * .25,
                  -hw + .7 + col * 1.16 + (line % 2) * .4 + rr(-.05, .05));
   m.rotation.y = rr(-.06, .06);
-  m.castShadow = m.receiveShadow = true;
-  damGroup.add(m);
   stack.push(m);
 }
 
@@ -1875,7 +1884,6 @@ function breakDam() {
 // волна дошла до берега: брёвна снова в игре, дома на местах, кораблик плывёт — круг начинается заново
 function finishFlood() {
   for (const f of boss.flying) {
-    damGroup.remove(f.m);
     const l = new Log(f.x, f.z, 1.12); l.yaw = f.m.rotation.y + Math.PI / 2; logs.push(l);
   }
   stack.length = 0; delivered = 0; won = false; drain = 0; flood = -1e4; outroShown = false; damShown = -1;
@@ -2597,6 +2605,7 @@ function frame(now = performance.now()) {
   waterMat.uniforms.uDrain.value = puddleU.uDrain.value = drain;
   waterMat.uniforms.uFront.value = puddleU.uFront.value = flood;
   revealBed();
+  syncStack();
   reflU.uTime.value = time;
   blocks.forEach((b, i) => {
     const [a1, a2] = b.ends();
