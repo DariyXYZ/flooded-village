@@ -80,6 +80,14 @@ load ──► newGame()
           ▼
      SPIDER (spider.st 1→4, updateSpider replaces updateBoat): 2.5 s after the outro the camera
           returns, legs twitch, unfold one by one, body rises → WASD walking on the dry bed
+          ▼
+     BOSS  (boss.st 1) S near the shop → summon(): houses (by figure) rise on tiny legs and crawl
+          │  after the spider, push apart, bump it (spider.px/pz) and recoil
+          │  S at the dam (boss.damNear) → breakDam()
+          ▼
+     FLOOD (boss.st 2) stack logs fly (boss.flying), drain 1→0 over 6 s, house legs retract,
+          spider.st 5 folds the legs back, st 6 = boat afloat; houses drift back to hx/hz;
+          camera pulls back, outro text "the water is back"
 ```
 
 Key state variables: `frozen`, `intro.on/step/hold`, `won`, `drain`, `delivered`, `boat.cargo`, `boat.spill`, `boat.tip`.
@@ -183,6 +191,13 @@ Each house has `refl` (EdgesGeometry line segments, mirrored `scale.y = −1`) a
 - Pose = azimuth `a` + three segment pitches; `poseLeg` is FK, `ikLeg` solves hip→foot with the tarsus fixed near-vertical (`LEG_TH3`) and the knee up. Unfold blends folded params → IK params of the rest foot (`restFoot`), tibia swings up over the top.
 - Walk: `walkBody` (W/S/A/D, houses/rocks push out, clamp east of the dam and to an ellipse), `gait` — alternating tetrapods (`grp`), arc steps with velocity lead; feet are pushed out of house footprints.
 - Leg material writes alpha **.3** (no outlines — thin legs would turn black and vanish on the dark bed).
+- Leg segments are `crookedGeo` (thin faceted tubes with kinks and welded "seams", Bourgeois's *Maman* as reference), oriented by a basis so the bends stay in the leg plane; each leg has its own seed.
+- Puddle reflection: `spiderRefl` (scale.y −1) mirrors legs + hull with `spiderReflMat`, which discards outside the drain puddles using the same noise as the water shader (`pn > t`) — another JS↔GLSL twin.
+
+### Boss (`updateBoss`)
+- House legs: two `InstancedMesh` (`hlegs`, thigh/shin, cap `HLEG_MAX`), 2-bone IK per leg, metachronal gait along the group velocity. Houses move per figure (`b.grp`), `b.lift` raises them in `Block.sync`.
+- `revealBed()` works both ways — when the water returns, lakebed debris hides again.
+- `resetBoss()` in `newGame()` restores the outro text and empties legs/flying logs.
 
 ### Intro & speech bubble
 - `drawBubble(text)` draws into a tiny canvas (`#bubble`) at 1 px = 2 physical px, superellipse "pillow" with a random tail, Times-like serif text, then **hard-thresholds every pixel to black/white** (no grey). White threshold 225 keeps thin serifs.

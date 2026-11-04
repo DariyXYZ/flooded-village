@@ -24,6 +24,7 @@ The dam has burst. A village of long-roofed houses stands half under water, and 
 - **Upgrade the boat.** Sail to the little shop with the pennant and press `S`. Three ticket-shaped upgrades: cargo chains (1200), bigger deck (1500), stronger engine (2400). Buying one tears the stub off the ticket.
 - **Goal:** 100 logs on the dam.
 - **After the water is gone** — wait a little. The boat has a secret, and the dry lakebed is yours to walk (`W` `A` `S` `D`).
+- **Final fight.** Walk back to the shop and press `S`: it calls the houses. They stand up on dozens of tiny legs, crawl after you and shove you around. Get to the dam and press `S` again to break it. The logs fly apart, the water rushes back, and the houses float again.
 
 ## Controls
 
@@ -31,7 +32,7 @@ The dam has burst. A village of long-roofed houses stands half under water, and 
 |---|---|
 | `W` | throttle |
 | `A` / `D` | steer |
-| `S` | brake · near the shop: open the shop |
+| `S` | brake · near the shop: open the shop · on legs: call the houses at the shop, break the dam |
 | `E` | show your coins over the boat |
 | in the shop: `A` / `D`, `W`, `S` | choose ticket, buy, close |
 | mouse wheel | zoom |
