@@ -140,12 +140,11 @@ const renderer = new THREE.WebGLRenderer({ antialias: false });
 renderer.setPixelRatio(1);                    // размер буфера ставим сами, в физических пикселях — см. resize()
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.BasicShadowMap;   // жёсткие пиксельные края
-renderer.shadowMap.autoUpdate = false;            // обновляем сами — см. frame()
 document.body.appendChild(renderer.domElement);
 
 let pixel = 4;              // шаг растра halftone, в физических пикселях
 // ступени качества (растр и точки — всегда в полном разрешении):
-// 0 — сцена в полном разрешении, тени 4096; 1 — сцена .75, тени 2048; 2 — сцена .5, тени 2048 и обновляются через кадр.
+// 0 — сцена в полном разрешении, тени 4096; 1 — сцена .75, тени 2048; 2 — сцена .5, тени 2048 (тень кораблика — своя карта, всегда чёткая).
 // Слабая видеокарта → autoScale() спускается по ступеням; ?q=0.75 / ?q=0.5 — вручную
 const Q_URL = +new URLSearchParams(location.search).get('q');
 let tier = Q_URL > 0 ? (Q_URL <= .5 ? 2 : Q_URL < 1 ? 1 : 0) : 0;
@@ -174,6 +173,17 @@ Object.assign(sun.shadow.camera, { left: -54, right: 54, top: 54, bottom: -54, n
 sun.shadow.bias = -0.0015;
 sun.shadow.normalBias = 0.05;
 scene.add(sun, sun.target);
+// своя тень у кораблика (и паучьих ног): маленькая карта вокруг него, каждый кадр на любой ступени — всегда чёткая.
+// света не даёт (0), только тень; в общую карту кораблик не попадает (слой 2), см. BOAT_SHADOW и frame()
+const boatSun = new THREE.DirectionalLight(0xffffff, 0);
+boatSun.castShadow = true;
+boatSun.shadow.mapSize.setScalar(1024);
+Object.assign(boatSun.shadow.camera, { left: -5, right: 5, top: 5, bottom: -5, near: 1, far: 160 });
+boatSun.shadow.bias = -0.0015;
+boatSun.shadow.normalBias = 0.02;
+boatSun.shadow.camera.layers.set(2);
+scene.add(boatSun, boatSun.target);
+camera.layers.enable(2);
 // тень на воду и землю: чёрная, альфа кадра не трогается — рёбра растра не рисуются по краю тени
 const shadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), new THREE.ShadowMaterial({
   color: 0x000000, opacity: 1, transparent: true, depthWrite: false,
@@ -194,7 +204,16 @@ const SHADOW_BLACK = `
   if (dot(normal, directionalLights[0].direction) > .02 && dot(reflectedLight.directDiffuse, vec3(1.)) < 1e-4) outgoingLight = vec3(0.);
 #endif
 #include <opaque_fragment>`;
-const blackShadows = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', SHADOW_BLACK); };
+// тень кораблика из второй карты гасит солнце (свет 0) — у второго света своей яркости нет
+const BOAT_SHADOW = THREE.ShaderChunk.lights_fragment_begin.replace(
+  'vDirectionalShadowCoord[ i ] ) : 1.0;',
+  `vDirectionalShadowCoord[ i ] ) : 1.0;
+		#if UNROLLED_LOOP_INDEX == 0 && NUM_DIR_LIGHT_SHADOWS > 1
+		directLight.color *= receiveShadow ? getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] ) : 1.0;
+		#endif`);
+const blackShadows = sh => {
+  sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_begin>', BOAT_SHADOW).replace('#include <opaque_fragment>', SHADOW_BLACK);
+};
 const blockMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
 blockMat.onBeforeCompile = blackShadows;
 const windowMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
@@ -1483,6 +1502,12 @@ function followCam(dt) {
   sun.target.position.copy(snapT);
   snapT.addScaledVector(SUN_DIR, controls.target.dot(SUN_DIR));
   sun.position.copy(snapT).addScaledVector(SUN_DIR, 70);
+  {
+    const t2 = 10 / 1024, a2 = boat.x * LIGHT_R.x + boat.z * LIGHT_R.z, b2 = boat.x * LIGHT_U.x + boat.z * LIGHT_U.z;
+    snapT.copy(LIGHT_R).multiplyScalar(Math.round(a2 / t2) * t2).addScaledVector(LIGHT_U, Math.round(b2 / t2) * t2);
+    boatSun.target.position.copy(snapT);
+    boatSun.position.copy(snapT).addScaledVector(SUN_DIR, 70);
+  }
   if (spider.st >= 2 && !spider.cam) {               // кораблик проснулся — камера возвращается к нему
     endTarget.set(boat.x, 0, boat.z); endCam.copy(endTarget).add(CAM_OFF);
     const sc = sun.shadow.camera, ease = Math.min(1, 1.6 * dt);
@@ -2508,7 +2533,6 @@ addEventListener('keydown', e => {
 
 // ---------- цикл ----------
 newGame();
-const clock = new THREE.Clock();
 // слабая видеокарта: если кадр дольше 40 мс (ниже 25 fps) большую часть 3 секунд — сцена рендерится в меньшем буфере (1 → .75 → .5)
 const perf = { t: 0, slow: 0 };
 function autoScale(raw) {
@@ -2518,11 +2542,11 @@ function autoScale(raw) {
   if (perf.slow / perf.t > .6 && tier < 2) setTier(tier + 1);
   perf.t = perf.slow = 0;
 }
-let shadowFrame = 0;
+const toBoatLayer = o => o.layers.set(2);
 function setTier(t) {
   tier = t; rtScale = [1, .75, .5][t];
-  const ms = t ? 2048 : 4096;                      // очистка и растеризация 4096² каждый кадр — главная нагрузка теней на встроенной графике
-  if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.setScalar(ms); sun.shadow.map?.dispose(); sun.shadow.map = null; shadowFrame = 0; }
+  const ms = t ? 2048 : 4096;                      // очистка и растеризация 4096² — главная нагрузка теней на встроенной графике
+  if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.setScalar(ms); sun.shadow.map?.dispose(); sun.shadow.map = null; }
   resize();
 }
 function step(dt) {
@@ -2561,8 +2585,10 @@ function step(dt) {
   followCam(dt);
   updateTags(dt);
 }
-function frame() {
-  const raw = Math.min(clock.getDelta(), .25);
+let lastT = -1;
+function frame(now = performance.now()) {
+  // время берём из метки vsync, а не из момента запуска JS: шаг кадра ровный — камера не дёргается
+  const raw = lastT < 0 ? 1 / 60 : Math.min((now - lastT) / 1000, .25); lastT = now;
   autoScale(raw);
   // ниже 30 fps — несколько шагов симуляции за кадр: игра не замедляется, просто реже рисуется
   const sim = Math.min(raw, .1), n = Math.max(1, Math.ceil(sim * 30 - 1e-6));
@@ -2587,8 +2613,7 @@ function frame() {
   waterMat.uniforms.uTime.value = time;
 
   controls.update();
-  // на нижней ступени карта теней обновляется через кадр: матрица света хранится вместе с картой, поэтому тени не сдвигаются
-  renderer.shadowMap.needsUpdate = tier < 2 || !sun.shadow.map || (shadowFrame++ & 1) === 0;
+  boat.g.traverse(toBoatLayer); spider.g.traverse(toBoatLayer);   // груз на палубе меняется — слой ставим каждый кадр
   renderer.setRenderTarget(rt);
   if (splash.on) updateSplash(sim);
   renderer.render(splash.show ? splash.scene : scene, splash.show ? splash.cam : camera);
