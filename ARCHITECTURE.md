@@ -85,9 +85,14 @@ load ──► newGame()
           │  after the spider, push apart, bump it (spider.px/pz) and recoil
           │  S at the dam (boss.damNear) → breakDam()
           ▼
-     FLOOD (boss.st 2) stack logs fly (boss.flying), drain 1→0 over 6 s, house legs retract,
-          spider.st 5 folds the legs back, st 6 = boat afloat; houses drift back to hx/hz;
-          camera pulls back, outro text "the water is back"
+     FLOOD (boss.st 2) a wave front `flood` runs from the dam east over FLOOD_T = 7 s. West of it the lake is
+          water again (shader: dr = uDrain·smoothstep(uFront−6, uFront, x); JS twin `drainAt(x)`).
+          Stack logs hop out, then ride the front to free spots; houses ride it back to hx/hz, legs retract;
+          spider.st 5 folds the legs, st 6 = boat afloat; the camera follows the front
+          ▼
+     finishFlood() → flying logs become 100 new `Log`s, delivered = 0, won = false, drain = 0,
+          spider/boss reset, camera returns (boss.camBack) → back to PLAY. Same village, no regeneration;
+          coins and upgrades are kept
 ```
 
 Key state variables: `frozen`, `intro.on/step/hold`, `won`, `drain`, `delivered`, `boat.cargo`, `boat.spill`, `boat.tip`.
@@ -229,7 +234,14 @@ Each house has `refl` (EdgesGeometry line segments, mirrored `scale.y = −1`) a
 5. Move the boat around the dam, along the shore and through the city; look for seams in the dither, flickering rings, shadow crawl.
 6. Headless/occluded Chrome throttles `requestAnimationFrame` to ~1 fps; for automated checks keep the tab visible or run a performance trace.
 
-## 9. Known open items
+## 9. Performance
+
+- `frame()` runs `step(dt)` in sub-steps of ≤ 1/30 s (raw dt capped at .1). Earlier the dt was clamped to 1/30, so below 30 fps the whole game ran in slow motion.
+- `rtScale`: the scene renders into `rt` at a fraction of the screen; the post pass still draws dots at full resolution (`uScr` = screen texel, `uTexel` = scene texel for edges). `autoScale()` drops 1 → .75 → .5 when most frames in 3 s take > 40 ms. `?q=0.5` forces a value (testing on weak machines).
+- Grass: each 14×14 chunk is **one merged mesh** (`bakeTufts`, matrices baked into vertices, `aH` keeps the tuft-local height for the gradient) — ~150 meshes instead of ~750.
+- Bushes, pebbles, sticks: `cellInstances()` splits instances into 24×24 cells with real bounding spheres, so they are culled by the camera and the shadow camera. Pebbles use icosahedron detail 1, small bush lumps too. Triangles per frame (with shadow pass) 1.2M → ~0.4M.
+
+## 10. Known open items
 
 - Water fragment shader is heavy (~1–1.5k ALU/px at DPR 2). Option: render `rt` at DPR 1.
 - ~300 draw calls for logs, their ripple decals and the dam stack — could be instanced.

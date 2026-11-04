@@ -24,7 +24,7 @@ The dam has burst. A village of long-roofed houses stands half under water, and 
 - **Upgrade the boat.** Sail to the little shop with the pennant and press `S`. Three ticket-shaped upgrades: cargo chains (1200), bigger deck (1500), stronger engine (2400). Buying one tears the stub off the ticket.
 - **Goal:** 100 logs on the dam.
 - **After the water is gone** — wait a little. The boat has a secret, and the dry lakebed is yours to walk (`W` `A` `S` `D`).
-- **Final fight.** Walk back to the shop and press `S`: it calls the houses. They stand up on dozens of tiny legs, crawl after you and shove you around. Get to the dam and press `S` again to break it. The logs fly apart, the water rushes back, and the houses float again.
+- **Final fight.** Walk back to the shop and press `S`: it calls the houses. They stand up on dozens of tiny legs, crawl after you and shove you around. Get to the dam and press `S` again to break it. A wave runs across the lake, scatters the logs and carries the houses back home — and the game starts over in the same village. Coins and upgrades stay.
 
 ## Controls
 
@@ -41,7 +41,7 @@ The dam has burst. A village of long-roofed houses stands half under water, and 
 | `T` | halftone ↔ bayer |
 | `[` `]` | halftone cell size |
 
-Keys work in any keyboard layout.
+Keys work in any keyboard layout. On a slow computer the game lowers its internal resolution by itself; `?q=0.5` in the URL forces it.
 
 ## How it's made
 
