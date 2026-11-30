@@ -1570,9 +1570,9 @@ const LEG_R = 1.85;                     // вылет стопы от центр
 const LEG_H = 1.35;                     // высота днища на ногах
 const KNEEL_H = .1;                     // днище, лежащее на сложенных ногах
 const FOLD_TH = [-.03, Math.PI + .02, -.02];   // сложено: бедро назад, голень вперёд, лапка назад — гармошкой
-const FOLD_E = .22;                     // сложенные звенья втянуты телескопом — гармошка целиком прячется под днищем
+
 const WAKE_T = 2.4, UNFOLD_T = 2.6, SHAKE_T = 1.2;   // ноги вскакивают быстро и вразнобой, отряхиваясь на ходу
-const CROUCH_E = .45, CROUCH_R = 1.05;  // сидит «крабом», как настоящий паук: звенья поджаты, колени вверх, стопы у борта
+const CROUCH_R = 1.9, CROUCH_TH3 = -.25;   // сидит, как настоящий паук: ноги той же длины, но согнуты — колени высоко, лапки плашмя по дну
 // ноги без контура (alpha .3): тонкие, иначе чёрные рёбра съедят их целиком, а на тёмном дне их не видно
 const legMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
 legMat.onBeforeCompile = sh => {
@@ -1637,14 +1637,14 @@ function poseLeg(L, a, th, e = 1) {   // e — насколько выдвину
   }
 }
 // обратная кинематика: лапка отвесно, колено бедра — вверх, как у паука
-function ikLeg(L, foot, e = 1) {                 // e — телескоп: звенья короче, колено выше («сжался»)
+function ikLeg(L, foot, th3 = LEG_TH3) {        // th3 — наклон лапки: отвесно (стоит) или плашмя (сидит)
   const hip = L.hw, vx = foot.x - hip.x, vz = foot.z - hip.z, r = Math.hypot(vx, vz), dy = foot.y - hip.y;
   const c = Math.cos(boat.yaw), sn = Math.sin(boat.yaw);
   const a = Math.atan2((vx * sn + vz * c) * L.s, vx * c - vz * sn);
-  const ax = r - LEG_L[2] * e * Math.cos(LEG_TH3), ay = dy - LEG_L[2] * e * Math.sin(LEG_TH3);
-  const l1 = LEG_L[0] * e, l2 = LEG_L[1] * e, D = Math.min(l1 + l2 - 1e-3, Math.max(l2 - l1 + 1e-3, Math.hypot(ax, ay)));
+  const ax = r - LEG_L[2] * Math.cos(th3), ay = dy - LEG_L[2] * Math.sin(th3);
+  const [l1, l2] = LEG_L, D = Math.min(l1 + l2 - 1e-3, Math.max(l2 - l1 + 1e-3, Math.hypot(ax, ay)));
   const t1 = Math.atan2(ay, ax) + Math.acos(Math.max(-1, Math.min(1, (l1 * l1 + D * D - l2 * l2) / (2 * l1 * D))));
-  return [a, t1, Math.atan2(ay - l1 * Math.sin(t1), ax - l1 * Math.cos(t1)), LEG_TH3];
+  return [a, t1, Math.atan2(ay - l1 * Math.sin(t1), ax - l1 * Math.cos(t1)), th3];
 }
 function restFoot(L, out, lead = 0, R = LEG_R) {
   const c = Math.cos(boat.yaw), sn = Math.sin(boat.yaw), ca = Math.cos(LEG_A[L.j]), sa = Math.sin(LEG_A[L.j]) * L.s;
@@ -1779,15 +1779,14 @@ function updateSpider(dt) {
     if (spider.st === 4) { const t = ikLeg(L, L.foot); poseLeg(L, t[0], t.slice(1)); return; }
     const th = [...FOLD_TH];
     let a = L.fold;
-    if (spider.st >= 5) {                            // обратно под днище: сзади вперёд, звенья втягиваются
+    if (spider.st >= 5) {                            // обратно под днище: сзади вперёд, ноги складываются гармошкой
       const k = clamp01((spider.t - (7 - i) * .12) / 1.6);
       a = mix(L.p0[0], a, sstep(.3, 1, k));
       for (let j = 0; j < 3; j++) th[j] = mix(L.p0[j + 1], th[j], sstep(j === 1 ? 0 : .2, 1, k));
-      poseLeg(L, a, th, mix(1, FOLD_E, sstep(.35, 1, k))); return;
+      poseLeg(L, a, th); return;
     }
-    if (spider.st === 3) {                           // нога вскакивает: рывком из-под корпуса вверх, трясётся в воздухе, бьёт в землю
+    if (spider.st === 3) {                           // нога раскладывается: рывком вверх, трясётся в воздухе, бьёт в землю
       const k = clamp01((spider.t - L.t0) / L.du), q = 1 - (1 - k) ** 3;   // быстро стартует, мягко ставит стопу
-      const e = mix(CROUCH_E, 1, sstep(0, .45, k));     // звенья выдвигаются, пока стопа в воздухе, — не «растёт»
       legF.lerpVectors(L.cf, L.rest, q);
       const air = Math.sin(Math.PI * k);
       legF.y += air * L.lift;
@@ -1796,19 +1795,19 @@ function updateSpider(dt) {
       legF.y += fb * .25;
       legF.x += Math.sin(spider.t * L.jf + i) * j; legF.z += Math.cos(spider.t * (L.jf + 7) + i) * j;
       if (R() < dt * 40 * (air + fb)) drip(L.knots[R() < .5 ? 0 : 1].position, .6);
-      const t = ikLeg(L, legF, e); poseLeg(L, t[0], t.slice(1), e); return;
+      const t = ikLeg(L, legF, mix(CROUCH_TH3, LEG_TH3, sstep(0, .7, k))); poseLeg(L, t[0], t.slice(1)); return;   // суставы разгибаются, длина та же
     }
-    // st 1–2: сидит крабом. Пока вода уходит, ноги по очереди проступают из-под днища
+    // st 1–2: сидит, поджав ноги. Пока вода уходит, ноги по очереди поднимаются из гармошки под днищем — только суставами
     legF.copy(L.cf);
     if (spider.st === 2) {                           // пара ног дёргается во сне
       legF.y += .15 * (i === 0 ? bump(spider.t, 1.2, .35) : i === 5 ? bump(spider.t, 1.75, .35) : i === 3 ? bump(spider.t, 2.05, .3) : 0);
     }
-    const t = ikLeg(L, legF, CROUCH_E);
+    const t = ikLeg(L, legF, CROUCH_TH3);
     const kd = spider.st === 1 ? sstep(0, 1, clamp01((drain - .4 - i * .03) / .4)) : 1;
-    if (kd >= 1) { poseLeg(L, t[0], t.slice(1), CROUCH_E); return; }
+    if (kd >= 1) { poseLeg(L, t[0], t.slice(1)); return; }
     if (kd > .2 && R() < dt * 3) drip(L.knots[0].position, .15);
     for (let j = 0; j < 3; j++) th[j] = mix(FOLD_TH[j], t[j + 1], sstep(0, .6, kd));
-    poseLeg(L, mix(a, t[0], sstep(0, .6, kd)), th, mix(FOLD_E, CROUCH_E, sstep(.4, 1, kd)));
+    poseLeg(L, mix(a, t[0], sstep(0, .6, kd)), th);
   });
   updateDrips(dt);
   syncSpiderRefl();
