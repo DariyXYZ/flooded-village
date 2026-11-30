@@ -203,6 +203,9 @@ Each house has `refl` (EdgesGeometry line segments, mirrored `scale.y = −1`) a
 
 ### Boss (`updateBoss`)
 - House legs: two `InstancedMesh` (`hlegs`, thigh/shin, cap `HLEG_MAX`), 2-bone IK per leg, metachronal gait along the group velocity. Houses move per figure (`b.grp`), `b.lift` raises them in `Block.sync`.
+- **Blood moon** (`setBlood`, `updateBlood`): `summon()` turns every white pixel red, scene and UI alike — one `#blood` div on top with `mix-blend-mode: multiply` (white × red = red, black stays black). The transition is 16 steps of a 4×4 Bayer tile (`bloodTiles`), never opacity (that would give pink). `#eclipse` — a pixel black sun with a dithered corona at the top, drawn per step by `drawEclipse(lvl)`. `breakDam()` fades it out over 5 s, `newGame()` resets it instantly. New UI needs nothing extra: it turns red by itself if it sits under `#blood`.
+- After the summon bubble the spider says a hint (`spider.then`, 'the dam is holding it').
+- Outro is a pixel canvas plate (`drawPlate`, same pillow as bubbles), no DOM text.
 - `revealBed()` works both ways — when the water returns, lakebed debris hides again.
 - `resetBoss()` in `newGame()` restores the outro text and empties legs/flying logs.
 

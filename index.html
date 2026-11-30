@@ -29,8 +29,10 @@
   .tag{opacity:0;transition:opacity .3s;image-rendering:pixelated;transform:translate(-50%,-100%)}
   #fx canvas{position:fixed;image-rendering:pixelated}
   #fade{position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .5s}
-  #outro{left:0;right:0;bottom:9%;text-align:center;font-size:13px;line-height:2.2;letter-spacing:.3em;opacity:0;transition:opacity 3s;text-shadow:0 0 6px #000,0 0 14px #000,0 0 24px #000}
-  #outro small{display:block;font-size:10px;letter-spacing:.2em;opacity:.5}
+  #outro{left:50%;bottom:9%;transform:translateX(-50%);opacity:0;transition:opacity .4s;image-rendering:pixelated}
+  #eclipse{left:50%;top:5%;transform:translateX(-50%);image-rendering:pixelated}
+  /* кровавая луна: слой поверх всего умножает белое в красный, чёрное остаётся чёрным; переход — шагами Байера */
+  #blood{position:fixed;inset:0;pointer-events:none;mix-blend-mode:multiply;image-rendering:pixelated;display:none}
 </style>
 <script type="importmap">
 {"imports":{
@@ -51,7 +53,9 @@
   <div class="h">A D — choose · W — buy · S / esc — close</div>
 </div></div>
 <div id="fade"></div>
-<div id="outro" class="ui">the water is gone · the village rests<small>R — another village</small></div>
+<canvas id="outro" class="ui"></canvas>
+<canvas id="eclipse" class="ui"></canvas>
+<div id="blood"></div>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -1535,7 +1539,7 @@ function followCam(dt) {
     if (sc.right !== half) { Object.assign(sc, { left: -half, right: half, top: half, bottom: -half }); sc.updateProjectionMatrix(); }
     controls.target.lerp(endTarget, ease * .5);
     camera.position.lerp(endCam, ease * .5);
-    if (drain >= 1 && !outroShown) { outroShown = true; document.getElementById('outro').style.opacity = .85; }
+    if (drain >= 1 && !outroShown) { outroShown = true; outroEl.style.opacity = 1; }
     return;
   }
   if (boss.st === 2) {                               // волна: камера ведёт фронт от дамбы к озеру
@@ -1752,7 +1756,10 @@ function updateSpider(dt) {
     const busy = gait(dt);
     spider.h += (LEG_H - (busy ? .07 : 0) + Math.sin(time * 2.1) * .02 - spider.h) * Math.min(1, 6 * dt);
     roll = -spider.w * .06; pitch = -spider.v * .025;
-    if (spider.say > 0 && (spider.say -= dt) <= 0) bubble.style.opacity = 0;
+    if (spider.say > 0 && (spider.say -= dt) <= 0) {
+      if (spider.then) { drawBubble(spider.then); spider.then = null; spider.say = 3.5; }
+      else bubble.style.opacity = 0;
+    }
     bubbleP.set(boat.x, spider.h + 1, boat.z).project(camera);
     bubble.style.left = ((bubbleP.x + 1) / 2 * innerWidth) + 'px';
     bubble.style.top = ((1 - bubbleP.y) / 2 * innerHeight) + 'px';
@@ -1792,7 +1799,7 @@ function updateSpider(dt) {
   return true;
 }
 function resetSpider() {
-  Object.assign(spider, { st: 0, t: 0, wait: 0, cam: false, v: 0, w: 0, px: 0, pz: 0, turn: 0, busy: false, say: 0 });
+  Object.assign(spider, { st: 0, t: 0, wait: 0, cam: false, v: 0, w: 0, px: 0, pz: 0, turn: 0, busy: false, say: 0, then: null });
   spider.g.visible = false; spiderRefl.visible = false;
 }
 
@@ -1863,6 +1870,8 @@ function summon() {
   }
   hlegs.forEach(m => { m.count = boss.legs.length; });
   drawBubble('the houses want their water back'); bubble.style.opacity = 1; spider.say = 3.5;
+  spider.then = 'the dam is holding it';            // вторая реплика — подсказка, куда идти
+  setBlood(1, 1.8);                                 // восходит кровавая луна
 }
 // дамба сломана: брёвна выстреливают из штабеля, волна идёт на восток, разносит брёвна по озеру, а дома — по своим местам
 function breakDam() {
@@ -1886,7 +1895,8 @@ function breakDam() {
     for (const b of g.bs) { b.sx = b.x; b.sz = b.z; }
     const b = g.bs[0]; g.ft = -1; g.k = 0; g.dur = 3.5 + Math.hypot(b.hx - b.sx, b.hz - b.sz) / 5;
   }
-  spider.say = 0; bubble.style.opacity = 0;
+  spider.say = 0; spider.then = null; bubble.style.opacity = 0;
+  setBlood(0, 5);                                   // луна уходит вместе с водой
 }
 // волна дошла до берега: брёвна снова в игре, дома на местах, кораблик плывёт — круг начинается заново
 function finishFlood() {
@@ -2162,6 +2172,67 @@ function drawKey(c, text, { coin = false, tail = true, seed = 1 } = {}) {
   inkText(ctx, text, x0 + cw, M + h / 2 + 1);
 }
 drawKey(shopKey, 'S');
+// табличка в несколько строк — та же подушка без хвостика; k — физических пикселей на пиксель (2 — как у бабла)
+function drawPlate(c, lines, { seed = 5, k = 2 } = {}) {
+  let q = seed * 7919 + 13;
+  const rnd = (a, b) => a + (q = q * 16807 % 2147483647) / 2147483647 * (b - a);
+  const ctx = c.getContext('2d'), tw = Math.ceil(Math.max(...lines.map(t => inkW(t)))), LH = 18;
+  const w = tw + 30, h = 10 + lines.length * LH, M = 7, W = Math.ceil(w + M * 2), H = Math.ceil(h + M * 2);
+  pxSize(c, W, H, k);
+  ctx.fillStyle = '#fff'; pillow(ctx, W / 2, H / 2, w / 2, h / 2, rnd); ctx.fill();
+  crisp(ctx, W, H);
+  lines.forEach((t, i) => inkText(ctx, t, W / 2, M + 5 + LH * (i + .5) + 1, { center: true }));
+}
+const outroEl = document.getElementById('outro');
+drawPlate(outroEl, ['the water is gone · the village rests', 'R — another village']);
+
+// ---------- кровавая луна: на время босса всё белое становится красным (как затмение), чёрное остаётся ----------
+// Один слой #blood с mix-blend-mode multiply над сценой и всем UI: белый × красный = красный, чёрный = чёрный.
+// Переход не прозрачностью (дала бы розовый), а 16 ступенями Байера 4×4: пиксели краснеют по одному — тоже однобитно.
+const BLOOD = '#d6121b', bloodEl = document.getElementById('blood'), eclipseEl = document.getElementById('eclipse');
+const blood = { k: 0, to: 0, rate: 1, lvl: -1 };
+const bloodTiles = Array.from({ length: 17 }, (_, lvl) => {
+  const c = document.createElement('canvas'); c.width = c.height = 4;
+  const x = c.getContext('2d');
+  for (let i = 0; i < 16; i++) { x.fillStyle = BAYER[i] < lvl ? BLOOD : '#fff'; x.fillRect(i & 3, i >> 2, 1, 1); }
+  return c.toDataURL();
+});
+// затмение: чёрный диск, тонкий обод и корона лучами; дизер по Байеру, появляется теми же ступенями
+function drawEclipse(lvl) {
+  const N = 84, C = N / 2, R0 = 14, ctx = eclipseEl.getContext('2d');
+  if (eclipseEl.width !== N) pxSize(eclipseEl, N, N, 3);
+  const im = ctx.createImageData(N, N), d = im.data;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const dx = x + .5 - C, dy = y + .5 - C, r = Math.hypot(dx, dy), a = Math.atan2(dy, dx), b = BAYER[(y & 3) * 4 + (x & 3)];
+    if (b >= lvl) continue;                          // ещё не проявился
+    let v = -1;                                      // -1 — прозрачно, 0 — чёрный, 1 — белый
+    if (r < R0) v = 0;
+    else if (r < R0 + 1.2) v = 1;                    // обод
+    else {
+      const ray = Math.max(0, Math.cos(a * 9 + Math.sin(a * 4) * 1.6)) ** 6 * .55 + Math.max(0, Math.cos(a * 5 + 2)) ** 10 * .35;
+      const f = Math.exp(-(r - R0) / 4.2) + ray * Math.exp(-(r - R0) / 12);
+      if (f * 16 > b + .5) v = 1;
+      else if (r < R0 + 6) v = 0;                    // тёмный ореол — корона читается и на светлом
+    }
+    if (v < 0) continue;
+    const i = (y * N + x) * 4; d[i] = d[i + 1] = d[i + 2] = v * 255; d[i + 3] = 255;
+  }
+  ctx.putImageData(im, 0, 0);
+}
+function setBlood(to, sec, now = false) { blood.to = to; blood.rate = 1 / sec; if (now) blood.k = to; }
+function updateBlood(dt) {
+  blood.k += Math.sign(blood.to - blood.k) * Math.min(Math.abs(blood.to - blood.k), blood.rate * dt);
+  const lvl = Math.round(blood.k * 16);
+  if (lvl === blood.lvl) return;
+  blood.lvl = lvl;
+  bloodEl.style.display = lvl ? 'block' : 'none';
+  if (lvl) {
+    const S = 2 / (devicePixelRatio || 1);           // пиксель перехода = 2 физических, как у баблов
+    bloodEl.style.background = lvl === 16 ? BLOOD : `url(${bloodTiles[lvl]}) 0 0 / ${4 * S}px ${4 * S}px repeat`;
+  }
+  eclipseEl.style.display = lvl ? 'block' : 'none';
+  if (lvl) drawEclipse(lvl);
+}
 
 // ---------- картинки на билетах: фон приглушён и дизерится, а то, что продаёт билет, — чисто белым поверх ----------
 const srand = s => () => (s = s * 16807 % 2147483647) / 2147483647;
@@ -2459,7 +2530,7 @@ function newGame() {
   planCity();
   boat.g.visible = false; bubble.style.opacity = 0; intro.on = false; closeShop(); resetShop(); resetTags();
   startSplash();
-  outroShown = false; document.getElementById('outro').style.opacity = 0; resetSpider(); resetBoss();
+  outroShown = false; outroEl.style.opacity = 0; resetSpider(); resetBoss(); setBlood(0, 1, true);
   controls.maxDistance = 46;
   controls.target.set(BOAT_START.x, 0, BOAT_START.z); camera.position.copy(controls.target).add(CAM_OFF);
   Object.assign(sun.shadow.camera, { left: -54, right: 54, top: 54, bottom: -54 }); sun.shadow.camera.updateProjectionMatrix();
@@ -2601,6 +2672,7 @@ function step(dt) {
   updateBoss(dt);
   followCam(dt);
   updateTags(dt);
+  updateBlood(dt);
 }
 let lastT = -1;
 function frame(now = performance.now()) {
