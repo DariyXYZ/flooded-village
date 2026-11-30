@@ -1931,6 +1931,8 @@ function summon() {
     const g = { bs, vx: 0, vz: 0, up: 0, stun: 0, speed: rr(1.1, 1.7), wait: 0 };
     g.wait = rr(.1, .8) + Math.hypot(bs[0].x - boat.x, bs[0].z - boat.z) * .03;   // ближние встают раньше — волна от лавки
     for (const b of bs) { b.grp = g; b.hx = b.x; b.hz = b.z; b.hyaw = b.yaw; }   // запоминаем, где стоял, — волна вернёт его туда
+    g.mass = bs.reduce((s, b) => s + b.mass, 0);    // нужна в houseContacts уже в погоне: без неё дома при столкновении улетали в NaN
+    g.I = bs.reduce((s, b) => s + b.mass * (b.len * b.len / 12 + 1), 0);
     return g;
   });
   boss.legs = [];
