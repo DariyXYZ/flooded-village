@@ -1575,7 +1575,8 @@ const LEG_H = 1.35;                     // высота днища на нога
 const KNEEL_H = .1;                     // днище, лежащее на сложенных ногах
 const FOLD_TH = [-.03, Math.PI + .02, -.02];   // сложено: бедро назад, голень вперёд, лапка назад — гармошкой
 const FOLD_E = .22;                     // сложенные звенья втянуты телескопом — гармошка целиком прячется под днищем
-const WAKE_T = 2.4, UNFOLD_T = 7;       // ноги выдвигаются по одной, медленно
+const WAKE_T = 2.4, UNFOLD_T = 9, SHAKE_T = 2.4;   // ноги распрямляются по одной, медленно; потом отряхивается
+const CROUCH_E = .45, CROUCH_R = 1.05;  // сидит «крабом», как настоящий паук: звенья поджаты, колени вверх, стопы у борта
 // ноги без контура (alpha .3): тонкие, иначе чёрные рёбра съедят их целиком, а на тёмном дне их не видно
 const legMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
 legMat.onBeforeCompile = sh => {
@@ -1618,7 +1619,7 @@ for (let j = 0; j < 4; j++) for (const s of [1, -1]) {
   spider.legs.push({ j, s, segs, knots, grp: (j + (s > 0 ? 0 : 1)) % 2,   // две четвёрки шагают по очереди
     hip: new THREE.Vector3(.22 - .14 * j, .02, s * (.15 - .03 * j)),       // в координатах кораблика, под днищем
     fold: j < 2 ? Math.PI : 0,                                             // передние сложены назад, задние вперёд
-    hw: new THREE.Vector3(), foot: new THREE.Vector3(), rest: new THREE.Vector3(), from: new THREE.Vector3(), to: new THREE.Vector3(), st: -1 });
+    hw: new THREE.Vector3(), cf: new THREE.Vector3(), foot: new THREE.Vector3(), rest: new THREE.Vector3(), from: new THREE.Vector3(), to: new THREE.Vector3(), st: -1 });
 }
 spider.g.visible = false;
 
@@ -1640,18 +1641,18 @@ function poseLeg(L, a, th, e = 1) {   // e — насколько выдвину
   }
 }
 // обратная кинематика: лапка отвесно, колено бедра — вверх, как у паука
-function ikLeg(L, foot) {
+function ikLeg(L, foot, e = 1) {                 // e — телескоп: звенья короче, колено выше («сжался»)
   const hip = L.hw, vx = foot.x - hip.x, vz = foot.z - hip.z, r = Math.hypot(vx, vz), dy = foot.y - hip.y;
   const c = Math.cos(boat.yaw), sn = Math.sin(boat.yaw);
   const a = Math.atan2((vx * sn + vz * c) * L.s, vx * c - vz * sn);
-  const ax = r - LEG_L[2] * Math.cos(LEG_TH3), ay = dy - LEG_L[2] * Math.sin(LEG_TH3);
-  const [l1, l2] = LEG_L, D = Math.min(l1 + l2 - 1e-3, Math.max(l2 - l1 + 1e-3, Math.hypot(ax, ay)));
+  const ax = r - LEG_L[2] * e * Math.cos(LEG_TH3), ay = dy - LEG_L[2] * e * Math.sin(LEG_TH3);
+  const l1 = LEG_L[0] * e, l2 = LEG_L[1] * e, D = Math.min(l1 + l2 - 1e-3, Math.max(l2 - l1 + 1e-3, Math.hypot(ax, ay)));
   const t1 = Math.atan2(ay, ax) + Math.acos(Math.max(-1, Math.min(1, (l1 * l1 + D * D - l2 * l2) / (2 * l1 * D))));
   return [a, t1, Math.atan2(ay - l1 * Math.sin(t1), ax - l1 * Math.cos(t1)), LEG_TH3];
 }
-function restFoot(L, out, lead = 0) {
+function restFoot(L, out, lead = 0, R = LEG_R) {
   const c = Math.cos(boat.yaw), sn = Math.sin(boat.yaw), ca = Math.cos(LEG_A[L.j]), sa = Math.sin(LEG_A[L.j]) * L.s;
-  out.set(boat.x + LEG_R * (c * ca + sn * sa) + c * lead, 0, boat.z + LEG_R * (-sn * ca + c * sa) - sn * lead);
+  out.set(boat.x + R * (c * ca + sn * sa) + c * lead, 0, boat.z + R * (-sn * ca + c * sa) - sn * lead);
   out.y = groundY(out.x, out.z);                    // попала на дом — встаёт на скат крыши
   return out;
 }
@@ -1719,11 +1720,13 @@ function updateSpider(dt) {
   if (!spider.st) {
     if (!won || drain < .3) return false;
     spider.st = 1; spider.t = 0; spider.h = boat.g.position.y;
+    for (const L of spider.legs) restFoot(L, L.cf, 0, CROUCH_R);
   }
+  spider.rt = drain > .95 ? spider.rt + dt : 0;      // отражение в лужах проявляется не сразу, а после паузы
   spider.t += dt;
   let roll = 0, pitch = 0;
-  if (spider.st === 1) {
-    spider.h += (KNEEL_H - spider.h) * Math.min(1, 4 * dt);
+  if (spider.st === 1) {                           // вода уходит: из-под днища проступают поджатые ноги
+    spider.h += (KNEEL_H - spider.h) * Math.min(1, 1.5 * dt);
     if (outroShown && (spider.wait += dt) > 2.5) { spider.st = 2; spider.t = 0; document.getElementById('outro').style.opacity = 0; }
   } else if (spider.st === 2) {
     roll = Math.sin(spider.t * 47) * .025 * (bump(spider.t, 1.2, .3) + bump(spider.t, 1.75, .3));   // вздрагивает
@@ -1732,9 +1735,14 @@ function updateSpider(dt) {
       for (const L of spider.legs) restFoot(L, L.rest);
     }
   } else if (spider.st === 3) {
-    const k = sstep(3.2, UNFOLD_T - .2, spider.t);   // корпус поднимается, когда ноги уже уперлись
-    spider.h = mix(KNEEL_H, LEG_H, k) + Math.sin(spider.t * 3.5) * .025 * k * (1 - sstep(UNFOLD_T - .6, UNFOLD_T + .4, spider.t));
-    if (spider.t > UNFOLD_T) {
+    const u = spider.t, sh = u - UNFOLD_T;
+    spider.h = mix(KNEEL_H, LEG_H, sstep(1.2, UNFOLD_T - .8, u));   // корпус поднимается вместе с ногами
+    if (sh > 0) {                                  // отряхивается: мелкая дрожь корпуса, затухает
+      const d = sstep(0, .2, sh) * Math.exp(-sh * 1.2);
+      roll = Math.sin(u * 41) * .04 * d; pitch = Math.sin(u * 33 + 1) * .03 * d; spider.h += Math.sin(u * 27) * .025 * d;
+      if (R() < dt * 30 * d) drip(boat.g.position, .3);   // с корпуса летят капли
+    }
+    if (u > UNFOLD_T + SHAKE_T) {
       spider.st = 4; spider.t = 0;
       for (const L of spider.legs) { L.foot.copy(L.rest); L.st = -1; }
       drawBubble('it had legs all along'); bubble.style.opacity = 1; spider.say = 3.5;
@@ -1778,38 +1786,63 @@ function updateSpider(dt) {
       for (let j = 0; j < 3; j++) th[j] = mix(L.p0[j + 1], th[j], sstep(j === 1 ? 0 : .2, 1, k));
       poseLeg(L, a, th, mix(1, FOLD_E, sstep(.35, 1, k))); return;
     }
-    if (spider.st === 2) {                           // пара ног дёргается во сне
-      const tw = i === 0 ? bump(spider.t, 1.2, .35) : i === 5 ? bump(spider.t, 1.75, .35) : i === 3 ? bump(spider.t, 2.05, .3) : 0;
-      th[1] -= .5 * tw; th[2] -= .4 * tw;
-    } else if (spider.st === 3) {                    // спереди назад, борта по очереди: нога выдвигается из-под днища, разворачивается наружу и бережно ставит стопу
-      const k = clamp01((spider.t - .4 - i * .3) / 2.6);
-      if (k > 0) {
-        const t = ikLeg(L, L.rest);
-        a = mix(a, t[0], sstep(.1, .6, k));
-        th[0] = mix(th[0], t[1], sstep(.2, .85, k));
-        th[1] = mix(th[1], t[2], sstep(.15, .8, k));
-        th[2] = mix(th[2], t[3], sstep(.5, 1, k));
-        return poseLeg(L, a, th, mix(FOLD_E, 1, sstep(0, .7, k)));
+    if (spider.st === 3) {                           // распрямляется: звенья выдвигаются, стопа скользит от борта на место — без рывков
+      const k = sstep(0, 1, clamp01((spider.t - .3 - i * .4) / 3.6)), e = mix(CROUCH_E, 1, k);
+      legF.lerpVectors(L.cf, L.rest, k); legF.y += Math.sin(Math.PI * k) * .1;   // переставляя, чуть приподнимает стопу
+      const b = bump(spider.t - UNFOLD_T - .15 - i * .18, 0, .55);              // отряхивает ноги по очереди: поднять и потрясти
+      if (b > 0) {
+        legF.y += b * .3; legF.x += Math.sin(spider.t * 55 + i) * .045 * b; legF.z += Math.cos(spider.t * 61 + i) * .045 * b;
+        if (R() < dt * 45 * b) drip(L.knots[R() < .5 ? 0 : 1].position, .5);
       }
+      if (k > 0 && k < .6 && R() < dt * 2) drip(L.knots[0].position, .2);       // мокрые — капает
+      const t = ikLeg(L, legF, e); poseLeg(L, t[0], t.slice(1), e); return;
     }
-    poseLeg(L, a, th, spider.st >= 4 ? 1 : FOLD_E);
+    // st 1–2: сидит крабом. Пока вода уходит, ноги по очереди проступают из-под днища
+    legF.copy(L.cf);
+    if (spider.st === 2) {                           // пара ног дёргается во сне
+      legF.y += .15 * (i === 0 ? bump(spider.t, 1.2, .35) : i === 5 ? bump(spider.t, 1.75, .35) : i === 3 ? bump(spider.t, 2.05, .3) : 0);
+    }
+    const t = ikLeg(L, legF, CROUCH_E);
+    const kd = spider.st === 1 ? sstep(0, 1, clamp01((drain - .4 - i * .03) / .4)) : 1;
+    if (kd >= 1) { poseLeg(L, t[0], t.slice(1), CROUCH_E); return; }
+    if (kd > .2 && R() < dt * 3) drip(L.knots[0].position, .15);
+    for (let j = 0; j < 3; j++) th[j] = mix(FOLD_TH[j], t[j + 1], sstep(0, .6, kd));
+    poseLeg(L, mix(a, t[0], sstep(0, .6, kd)), th, mix(FOLD_E, CROUCH_E, sstep(.4, 1, kd)));
   });
+  updateDrips(dt);
   syncSpiderRefl();
   return true;
 }
+// капли воды: крошечные камушки без контура, падают и пропадают у дна
+const DRIP_MAX = 200, legF = new THREE.Vector3(), drips = [], dripM = new THREE.Matrix4();
+const dripIM = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(.02, 0), legMat, DRIP_MAX);
+dripIM.count = 0; dripIM.frustumCulled = false; scene.add(dripIM);
+function drip(p, kick) {
+  if (drips.length < DRIP_MAX) drips.push({ x: p.x + rr(-.05, .05), y: p.y, z: p.z + rr(-.05, .05), vx: rr(-1, 1) * kick * 2, vy: rr(0, 1.4) * kick * 2, vz: rr(-1, 1) * kick * 2 });
+}
+function updateDrips(dt) {
+  for (let i = drips.length - 1; i >= 0; i--) {
+    const d = drips[i];
+    d.vy -= 9.8 * dt; d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
+    if (d.y < 0) drips.splice(i, 1);
+  }
+  drips.forEach((d, i) => dripIM.setMatrixAt(i, dripM.makeTranslation(d.x, d.y, d.z)));
+  dripIM.count = drips.length; dripIM.instanceMatrix.needsUpdate = true;
+}
 function resetSpider() {
-  Object.assign(spider, { st: 0, t: 0, wait: 0, cam: false, v: 0, w: 0, px: 0, pz: 0, turn: 0, busy: false, say: 0, then: null });
+  drips.length = 0; dripIM.count = 0;
+  Object.assign(spider, { st: 0, t: 0, wait: 0, cam: false, v: 0, w: 0, px: 0, pz: 0, turn: 0, busy: false, say: 0, then: null, rt: 0 });
   spider.g.visible = false; spiderRefl.visible = false;
 }
 
 // отражение паука в лужах: зеркальная копия ног и корпуса, рисуется только там, где по шуму дна ещё стоит вода
-const puddleU = { uDrain: { value: 0 }, uFront: { value: -1e4 } };
+const puddleU = { uDrain: { value: 0 }, uFront: { value: -1e4 }, uReflK: { value: 0 } };
 const spiderReflMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthWrite: false, side: THREE.DoubleSide });
 spiderReflMat.onBeforeCompile = sh => {
-  sh.uniforms.uTime = reflU.uTime; sh.uniforms.uDrain = puddleU.uDrain; sh.uniforms.uFront = puddleU.uFront;
+  sh.uniforms.uTime = reflU.uTime; sh.uniforms.uDrain = puddleU.uDrain; sh.uniforms.uFront = puddleU.uFront; sh.uniforms.uReflK = puddleU.uReflK;
   sh.vertexShader = 'uniform float uTime; varying vec3 vW;\n' + sh.vertexShader.replace('#include <project_vertex>',
     REFL_WOBBLE + 'vW = (modelMatrix * vec4(transformed, 1.)).xyz;\n#include <project_vertex>');
-  sh.fragmentShader = 'uniform float uTime, uDrain, uFront; varying vec3 vW;\n' + GLSL_NOISE + GLSL_WORLD + sh.fragmentShader.replace('#include <opaque_fragment>', `
+  sh.fragmentShader = 'uniform float uTime, uDrain, uFront, uReflK; varying vec3 vW;\n' + GLSL_NOISE + GLSL_WORLD + sh.fragmentShader.replace('#include <opaque_fragment>', `
     vec3 hitP = cameraPosition + (vW - cameraPosition) * cameraPosition.y / (cameraPosition.y - vW.y);
     vec2 q = hitP.xz;
     if (sdWater(q) > 0.) discard;
@@ -1817,7 +1850,7 @@ spiderReflMat.onBeforeCompile = sh => {
     float dr = uDrain * smoothstep(uFront - 6., uFront, q.x);
     if (dr > 0. && q.x > ${DAM_X}. + 1.5 && pn < mix(-.05, .62, dr) + .04) discard;
     float l = .13 * (1. - .45 * smoothstep(.05, 1.6, -vW.y));
-    l *= step(.3, fract(vW.y * 9. + sin(vW.x * 1.7 + vW.z * .9 + uTime * 1.2) * .45));
+    l *= step(.3, fract(vW.y * 9. + sin(vW.x * 1.7 + vW.z * .9 + uTime * 1.2) * .45)) * uReflK;   // проявляется плавно
     gl_FragColor = vec4(vec3(l), .1);`);
 };
 const spiderRefl = new THREE.Group(), reflBoat = new THREE.Group(), reflLegs = [];
@@ -1826,7 +1859,9 @@ scene.add(spiderRefl); spiderRefl.add(reflBoat);
 boat.body.children.forEach(o => { if (o.isMesh) { const m = new THREE.Mesh(o.geometry, spiderReflMat); m.position.copy(o.position); m.scale.copy(o.scale); m.renderOrder = -1; reflBoat.add(m); } });
 spider.g.children.forEach(o => { const m = new THREE.Mesh(o.geometry, spiderReflMat); m.renderOrder = -1; spiderRefl.add(m); reflLegs.push([o, m]); });
 function syncSpiderRefl() {
-  spiderRefl.visible = spider.g.visible && drain > .3;
+  const k = spider.st >= 5 ? 1 : sstep(1.5, 5.5, spider.rt);   // пауза, потом медленно
+  puddleU.uReflK.value = k;
+  spiderRefl.visible = spider.g.visible && drain > .3 && k > .01;
   if (!spiderRefl.visible) return;
   reflBoat.position.copy(boat.g.position); reflBoat.quaternion.copy(boat.g.quaternion); reflBoat.scale.copy(boat.g.scale);
   for (const [o, m] of reflLegs) { m.position.copy(o.position); m.quaternion.copy(o.quaternion); m.scale.copy(o.scale); }
@@ -1870,7 +1905,7 @@ function summon() {
   hlegs.forEach(m => { m.count = boss.legs.length; });
   drawBubble('the houses want their water back'); bubble.style.opacity = 1; spider.say = 3.5;
   spider.then = 'the dam is holding it';            // вторая реплика — подсказка, куда идти
-  setBlood(1, 1.8);                                 // восходит кровавая луна
+  setBlood(1, 5);                                   // восходит кровавая луна — волной слева направо
 }
 // ---------- потоп: дамба сломана, вода идёт от дамбы на восток и несёт брёвна и дома ----------
 // Не по скрипту, а физикой: поле течения (вал у фронта + стихающее течение + водовороты по шуму),
@@ -1908,7 +1943,7 @@ function breakDam() {
     g.I = g.bs.reduce((s, b) => s + b.mass * (b.len * b.len / 12 + 1), 0);
   }
   spider.say = 0; spider.then = null; bubble.style.opacity = 0;
-  setBlood(0, 6);                                   // луна уходит вместе с водой
+  setBlood(0, 7);                                   // луна уходит вместе с водой, тоже слева направо
 }
 // волна успокоилась: брёвна снова в игре, дома на местах, кораблик плывёт — круг начинается заново
 function finishFlood() {
@@ -2311,26 +2346,35 @@ drawPlate(outroEl, ['the water is gone · the village rests', 'R — another vil
 
 // ---------- кровавая луна: на время босса всё белое становится красным (как затмение), чёрное остаётся ----------
 // Один слой #blood с mix-blend-mode multiply над сценой и всем UI: белый × красный = красный, чёрный = чёрный.
-// Переход не прозрачностью (дала бы розовый), а 16 ступенями Байера 4×4: пиксели краснеют по одному — тоже однобитно.
-const BLOOD = '#d6121b', bloodEl = document.getElementById('blood');
-const blood = { k: 0, to: 0, rate: 1, lvl: -1 };
-const bloodTiles = Array.from({ length: 17 }, (_, lvl) => {
-  const c = document.createElement('canvas'); c.width = c.height = 4;
-  const x = c.getContext('2d');
-  for (let i = 0; i < 16; i++) { x.fillStyle = BAYER[i] < lvl ? BLOOD : '#fff'; x.fillRect(i & 3, i >> 2, 1, 1); }
-  return c.toDataURL();
-});
+// Переход не прозрачностью (дала бы розовый), а дизером Байера 4×4, и волной слева направо: полоса-градиент шириной
+// BLOOD_G экрана ползёт по экрану, в ней доля красных пикселей плавно растёт. Порог зависит только от x — поэтому
+// рисуем полоску высотой 4 пикселя и повторяем её вниз (repeat-y): дёшево даже каждый кадр.
+const BLOOD = '#d6121b', BLOOD_G = .45, bloodEl = document.getElementById('blood'), bloodCan = document.createElement('canvas');
+const blood = { k: 0, to: 0, rate: 1, key: '' };
+const BLOOD_RGB = [0xd6, 0x12, 0x1b];
 function setBlood(to, sec, now = false) { blood.to = to; blood.rate = 1 / sec; if (now) blood.k = to; }
 function updateBlood(dt) {
   blood.k += Math.sign(blood.to - blood.k) * Math.min(Math.abs(blood.to - blood.k), blood.rate * dt);
-  const lvl = Math.round(blood.k * 16);
-  if (lvl === blood.lvl) return;
-  blood.lvl = lvl;
-  bloodEl.style.display = lvl ? 'block' : 'none';
-  if (lvl) {
-    const S = 2 / (devicePixelRatio || 1);           // пиксель перехода = 2 физических, как у баблов
-    bloodEl.style.background = lvl === 16 ? BLOOD : `url(${bloodTiles[lvl]}) 0 0 / ${4 * S}px ${4 * S}px repeat`;
+  const k = blood.k, S = 2 / (devicePixelRatio || 1);   // пиксель перехода = 2 физических, как у баблов
+  const key = k <= 0 ? 'off' : k >= 1 ? 'on' : Math.round(k * 400) + (blood.to > .5 ? 'i' : 'o') + innerWidth;
+  if (key === blood.key) return;
+  blood.key = key;
+  bloodEl.style.display = k > 0 ? 'block' : 'none';
+  if (k <= 0) return;
+  if (k >= 1) { bloodEl.style.background = BLOOD; return; }
+  const W = Math.ceil(innerWidth / S), G = BLOOD_G, ctx = bloodCan.getContext('2d');
+  bloodCan.width = W; bloodCan.height = 4;
+  const im = ctx.createImageData(W, 4), d = im.data;
+  for (let x = 0; x < W; x++) {
+    const u = x / W;                               // краснеет слева направо и так же, слева направо, уходит
+    const t = blood.to > .5 ? clamp01((k * (1 + G) - u) / G) : clamp01((u - (1 - k) * (1 + G) + G) / G);
+    for (let y = 0; y < 4; y++) {
+      const i = (y * W + x) * 4, red = BAYER[y * 4 + (x & 3)] + .5 < t * 16;
+      d[i] = red ? BLOOD_RGB[0] : 255; d[i + 1] = red ? BLOOD_RGB[1] : 255; d[i + 2] = red ? BLOOD_RGB[2] : 255; d[i + 3] = 255;
+    }
   }
+  ctx.putImageData(im, 0, 0);
+  bloodEl.style.background = `url(${bloodCan.toDataURL()}) 0 0 / ${W * S}px ${4 * S}px repeat-y`;
 }
 
 // ---------- картинки на билетах: фон приглушён и дизерится, а то, что продаёт билет, — чисто белым поверх ----------
@@ -2551,6 +2595,8 @@ function updateShop() {
   shopUI.near = !!sh && boat.g.visible && !intro.on && !won && !shopUI.open && Math.hypot(sh.x - boat.x, sh.z - boat.z) < 3.4;
   if (sh) { const [a1, a2] = sh.ends(), q = ptSeg(boat, a1, a2); boss.near = spider.st === 4 && !boss.st && Math.hypot(q.x - boat.x, q.z - boat.z) < 2.3; }
   const on = shopUI.near || boss.near;              // босс: у лавки S — созвать дома
+  const label = boss.near ? 'the end' : 'S';   // паук у лавки: вместо S — «the end»
+  if (on && shopUI.label !== label) { shopUI.label = label; drawKey(shopKey, label); }
   shopKey.style.opacity = on ? 1 : 0;
   shopKey.style.pointerEvents = on ? 'auto' : 'none';
   if (sh) {
