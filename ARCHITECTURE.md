@@ -85,13 +85,17 @@ load ──► newGame()
           │  after the spider, push apart, bump it (spider.px/pz) and recoil
           │  S at the dam (boss.damNear) → breakDam()
           ▼
-     FLOOD (boss.st 2) a wave front `flood` runs from the dam east over FLOOD_T = 11 s (sstep^.7: soft start,
-          slows to the east). West of it the lake is water again (shader: dr = uDrain·smoothstep(uFront−6, uFront, x);
-          JS twin `drainAt(x)`). Stack logs slide off one by one (top rows first, `wait`), settle on the water and
-          float to free spots over `dur` (time-based, never ahead of the front); houses start when the front reaches
-          them and float back to hx/hz the same way, legs retract. finishFlood() waits until every `k` = 1;
-          spider.st 5 folds the legs, st 6 = boat afloat; the camera follows the front
-          ▼
+     FLOOD (boss.st 2) a wave front `flood` runs from the dam east over FLOOD_T = 17 s (sstep^.7). West of it the lake is
+          water again (shader: dr = uDrain·smoothstep(uFront−6, uFront, x); JS twin `drainAt(x)`). Physics, not a script:
+          `flowAt(x,z)` = surge behind the front (front speed `boss.fv`, decays over ~18 m) + rest current that dies out
+          after FLOOD_T + 14 (×1.8 in the channel) + noise swirls; fans out from the channel mouth.
+          `floodLogs`: stack logs break loose when the front passes (top rows first), fly and tumble (gravity), land, drag
+          toward the flow (own drag `cd` and side drift `sd`), turn along the current, collide as capsules with each other,
+          houses (impulse + spin to the house group), shore and rocks; never ahead of the front; damped when the water calms.
+          `floodHouses`: a group floats once the front reaches it (legs retract), is carried and spun by the flow, collides
+          (`houseContacts`, also used while crawling), then a spring pulls it home (hx, hz, hyaw) — `snapHome` when settled.
+          finishFlood() when every group is home and logs are calm (or FLOOD_T + 32); camera follows the front but not
+          further than the log mass
      finishFlood() → flying logs become 100 new `Log`s, delivered = 0, won = false, drain = 0,
           spider/boss reset, camera returns (boss.camBack) → back to PLAY. Same village, no regeneration;
           coins and upgrades are kept
@@ -203,7 +207,7 @@ Each house has `refl` (EdgesGeometry line segments, mirrored `scale.y = −1`) a
 
 ### Boss (`updateBoss`)
 - House legs: two `InstancedMesh` (`hlegs`, thigh/shin, cap `HLEG_MAX`), 2-bone IK per leg, metachronal gait along the group velocity. Houses move per figure (`b.grp`), `b.lift` raises them in `Block.sync`.
-- **Blood moon** (`setBlood`, `updateBlood`): `summon()` turns every white pixel red, scene and UI alike — one `#blood` div on top with `mix-blend-mode: multiply` (white × red = red, black stays black). The transition is 16 steps of a 4×4 Bayer tile (`bloodTiles`), never opacity (that would give pink). `#eclipse` — a pixel black sun with a dithered corona at the top, drawn per step by `drawEclipse(lvl)`. `breakDam()` fades it out over 5 s, `newGame()` resets it instantly. New UI needs nothing extra: it turns red by itself if it sits under `#blood`.
+- **Blood moon** (`setBlood`, `updateBlood`): `summon()` turns every white pixel red, scene and UI alike — one `#blood` div on top with `mix-blend-mode: multiply` (white × red = red, black stays black). The transition is 16 steps of a 4×4 Bayer tile (`bloodTiles`), never opacity (that would give pink). `breakDam()` fades it out over 5 s, `newGame()` resets it instantly. New UI needs nothing extra: it turns red by itself if it sits under `#blood`.
 - After the summon bubble the spider says a hint (`spider.then`, 'the dam is holding it').
 - Outro is a pixel canvas plate (`drawPlate`, same pillow as bubbles), no DOM text.
 - `revealBed()` works both ways — when the water returns, lakebed debris hides again.

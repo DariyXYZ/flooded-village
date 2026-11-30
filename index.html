@@ -30,7 +30,6 @@
   #fx canvas{position:fixed;image-rendering:pixelated}
   #fade{position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .5s}
   #outro{left:50%;bottom:9%;transform:translateX(-50%);opacity:0;transition:opacity .4s;image-rendering:pixelated}
-  #eclipse{left:50%;top:5%;transform:translateX(-50%);image-rendering:pixelated}
   /* кровавая луна: слой поверх всего умножает белое в красный, чёрное остаётся чёрным; переход — шагами Байера */
   #blood{position:fixed;inset:0;pointer-events:none;mix-blend-mode:multiply;image-rendering:pixelated;display:none}
 </style>
@@ -54,7 +53,6 @@
 </div></div>
 <div id="fade"></div>
 <canvas id="outro" class="ui"></canvas>
-<canvas id="eclipse" class="ui"></canvas>
 <div id="blood"></div>
 <script type="module">
 import * as THREE from 'three';
@@ -1542,9 +1540,10 @@ function followCam(dt) {
     if (drain >= 1 && !outroShown) { outroShown = true; outroEl.style.opacity = 1; }
     return;
   }
-  if (boss.st === 2) {                               // волна: камера ведёт фронт от дамбы к озеру
-    const ease = Math.min(1, .9 * dt);
-    endTarget.set(Math.min(Math.max(flood - 12, DAM_X + 12), 4), 0, 0); endCam.copy(endTarget).addScaledVector(CAM_OFF, 1.7);
+  if (boss.st === 2) {                               // волна: камера ведёт фронт от дамбы к озеру, но не бросает брёвна
+    const ease = Math.min(1, .7 * dt);
+    let lx = 0; for (const f of boss.flying) lx += f.x; lx /= boss.flying.length || 1;
+    endTarget.set(Math.min(Math.max(Math.min(flood - 10, lx + 8), DAM_X + 12), 4), 0, 0); endCam.copy(endTarget).addScaledVector(CAM_OFF, 1.7);
     controls.maxDistance = 90;
     const sc = sun.shadow.camera;
     if (sc.right !== 80) { Object.assign(sc, { left: -80, right: 80, top: 80, bottom: -80 }); sc.updateProjectionMatrix(); }
@@ -1843,10 +1842,10 @@ const hlegs = [0, 1].map(() => {
   m.count = 0; m.castShadow = true; m.frustumCulled = false; scene.add(m); return m;
 });
 const ROOF_W = HALF_W + .3;             // полуширина крыши со свесом: ближе дома не сходятся
-const FLOOD_T = 11;                     // за сколько секунд волна от дамбы доходит до восточного берега
+const FLOOD_T = 17;                     // за сколько секунд волна от дамбы доходит до восточного берега
 let flood = -1e4;                       // x фронта волны после слома дамбы; -1e4 — волны нет
 const drainAt = x => drain * sstep(flood - 6, flood, x);   // как в шейдере воды: за фронтом уже вода
-const boss = { st: 0, t: 0, near: false, damNear: false, say: 0, camBack: false, groups: [], legs: [], flying: [] };
+const boss = { st: 0, t: 0, fv: 0, near: false, damNear: false, say: 0, camBack: false, groups: [], legs: [], flying: [] };
 const hv = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], hq = new THREE.Quaternion(), hs = new THREE.Vector3(), hm = new THREE.Matrix4(), hd = new THREE.Vector3();
 function hlegSeg(im, i, a, b) {
   hd.subVectors(b, a); const l = hd.length() || 1e-4;
@@ -1860,7 +1859,7 @@ function summon() {
   boss.groups = [...figs.values()].map(bs => {
     const g = { bs, vx: 0, vz: 0, up: 0, stun: 0, speed: rr(1.1, 1.7), wait: 0 };
     g.wait = rr(.1, .8) + Math.hypot(bs[0].x - boat.x, bs[0].z - boat.z) * .03;   // ближние встают раньше — волна от лавки
-    for (const b of bs) { b.grp = g; b.hx = b.x; b.hz = b.z; }   // запоминаем, где стоял, — волна вернёт его туда
+    for (const b of bs) { b.grp = g; b.hx = b.x; b.hz = b.z; b.hyaw = b.yaw; }   // запоминаем, где стоял, — волна вернёт его туда
     return g;
   });
   boss.legs = [];
@@ -1873,35 +1872,49 @@ function summon() {
   spider.then = 'the dam is holding it';            // вторая реплика — подсказка, куда идти
   setBlood(1, 1.8);                                 // восходит кровавая луна
 }
-// дамба сломана: брёвна выстреливают из штабеля, волна идёт на восток, разносит брёвна по озеру, а дома — по своим местам
+// ---------- потоп: дамба сломана, вода идёт от дамбы на восток и несёт брёвна и дома ----------
+// Не по скрипту, а физикой: поле течения (вал у фронта + стихающее течение + водовороты по шуму),
+// брёвна и дома с инерцией тянутся к скорости воды, бьются друг о друга, о дома, берег и камни.
+// Дома сначала несёт волной, потом их мягкой пружиной тянет на свои места (hx, hz, hyaw).
+const FL_LOG = 1.12, FL_R = .14;                 // бревно штабеля: длина и радиус
+const FL = { x: 0, z: 0 };
+function flowAt(x, z) {
+  const behind = flood - x;
+  if (behind < 0) { FL.x = FL.z = 0; return FL; }   // вода ещё не дошла
+  let dx, dz;
+  if (x < CH_END + 2) { dx = 1; dz = -z * .2; }     // в протоке — вдоль неё
+  else { dx = x - CH_END + 7; dz = z * 1.25; }      // в озере — веером от устья
+  const l = Math.hypot(dx, dz) || 1, ux = dx / l, uz = dz / l;
+  const a = (noise2(x * .07 + boss.t * .04, z * .07 - boss.t * .03) - .5) * 2.4;   // водовороты: течение поворачивает
+  const c = Math.cos(a), s = Math.sin(a);
+  const surge = boss.fv * .75 * Math.exp(-behind / 18);                  // вал у фронта — быстрее всего
+  const narrow = x < CH_END + 2 ? 1.8 : 1;                               // в узкой протоке вода быстрее
+  const rest = 2.2 * narrow * (1 - sstep(FLOOD_T * .6, FLOOD_T + 14, boss.t));   // остаточное течение стихает
+  const m = (surge + rest) * sstep(0, 2.5, behind);                      // у самой кромки мелко — тянет слабее
+  FL.x = (ux * c - uz * s) * m; FL.z = (ux * s + uz * c) * m;
+  return FL;
+}
 function breakDam() {
-  boss.st = 2; boss.t = 0; boss.damNear = false; flood = DAM_X;
-  const cur = blocks.map(b => [b.x, b.z]);         // свободные места считаем от домашних мест домов
-  blocks.forEach(b => { if (b.grp) { b.x = b.hx; b.z = b.hz; } });
-  const spots = [];
-  for (let t = 0; t < 30000 && spots.length < stack.length; t++) {
-    const x = rr(DAM_X + 8, RX + 3), z = rr(-RZ - 3, RZ + 3);
-    if (!freeSpot(x, z, 1) || x < CH_END + 4 && Math.abs(z) < 2.5 || spots.some(o => Math.abs(o.x - x) < 1.1 && Math.abs(o.z - z) < 1.1)) continue;
-    spots.push({ x, z });
-  }
-  blocks.forEach((b, i) => { b.x = cur[i][0]; b.z = cur[i][1]; });
-  stack.forEach((m, i) => {
-    const o = spots[i] || { x: rr(CH_END + 4, 0), z: rr(-6, 6) };
-    const p = m.position;                          // верхние ряды сползают первыми, нижние — следом
-    boss.flying.push({ m, x: p.x, y: p.y, z: p.z, sx: p.x, sy: p.y, sz: p.z, tx: o.x, tz: o.z, ph: R() * 6.28,
-                       wait: (.8 - p.y) * 1.6 + rr(0, 1.2), ft: -1, k: 0, dur: 3.5 + Math.hypot(o.x - p.x, o.z - p.z) / 12 });
+  boss.st = 2; boss.t = 0; boss.damNear = false; flood = DAM_X; boss.fv = 0;
+  stack.forEach(m => {
+    const p = m.position;                          // верхние ряды срываются первыми, нижние — следом
+    m.rotation.order = 'YXZ';
+    boss.flying.push({ m, x: p.x, y: p.y, z: p.z, vx: 0, vy: 0, vz: 0, yaw: m.rotation.y + Math.PI / 2, w: 0, tilt: 0, wt: 0,
+                       wait: (.8 - p.y) * 2.2 + rr(0, 2), on: false, wet: false, cd: rr(.5, 1.1), sd: rr(-1, 1), ph: R() * 6.28 });
   });
   for (const g of boss.groups) {
-    for (const b of g.bs) { b.sx = b.x; b.sz = b.z; }
-    const b = g.bs[0]; g.ft = -1; g.k = 0; g.dur = 3.5 + Math.hypot(b.hx - b.sx, b.hz - b.sz) / 5;
+    Object.assign(g, { ft: -1, k: 0, vx: 0, vz: 0, w: 0, ang: 0, stun: 0 });
+    g.mass = g.bs.reduce((s, b) => s + b.mass, 0);
+    g.I = g.bs.reduce((s, b) => s + b.mass * (b.len * b.len / 12 + 1), 0);
   }
   spider.say = 0; spider.then = null; bubble.style.opacity = 0;
-  setBlood(0, 5);                                   // луна уходит вместе с водой
+  setBlood(0, 6);                                   // луна уходит вместе с водой
 }
-// волна дошла до берега: брёвна снова в игре, дома на местах, кораблик плывёт — круг начинается заново
+// волна успокоилась: брёвна снова в игре, дома на местах, кораблик плывёт — круг начинается заново
 function finishFlood() {
+  for (const g of boss.groups) if (g.k < 1) snapHome(g);
   for (const f of boss.flying) {
-    const l = new Log(f.x, f.z, 1.12); l.yaw = f.m.rotation.y + Math.PI / 2; logs.push(l);
+    const l = new Log(f.x, f.z, FL_LOG); l.yaw = f.yaw; logs.push(l);
   }
   stack.length = 0; delivered = 0; won = false; drain = 0; flood = -1e4; outroShown = false; damShown = -1;
   document.getElementById('outro').style.opacity = 0;
@@ -1911,6 +1924,155 @@ function finishFlood() {
   resetSpider();
   boat.v = boat.w = 0;
   drawBubble('the logs are loose again'); bubble.style.opacity = 1; boss.say = 3.5;
+}
+function snapHome(g) {
+  for (const o of g.bs) { o.x = o.hx; o.z = o.hz; o.yaw = o.hyaw; o.mesh.rotation.z = 0; }
+  g.vx = g.vz = g.w = g.ang = 0; g.k = 1; g.up = 0;
+}
+const grpC = g => { let x = 0, z = 0; for (const b of g.bs) { x += b.x; z += b.z; } return [x / g.bs.length, z / g.bs.length]; };
+function turnGroup(g, cx, cz, a) {                // поворот группы вокруг центра (как yaw: dx = cos, dz = −sin)
+  const c = Math.cos(a), s = Math.sin(a);
+  for (const o of g.bs) { const rx = o.x - cx, rz = o.z - cz; o.x = cx + rx * c + rz * s; o.z = cz - rx * s + rz * c; o.yaw += a; }
+}
+const logEnds = f => { const hx = Math.cos(f.yaw) * FL_LOG / 2, hz = -Math.sin(f.yaw) * FL_LOG / 2; return [{ x: f.x - hx, z: f.z - hz }, { x: f.x + hx, z: f.z + hz }]; };
+const floating = b => b.grp && b.grp.ft >= 0 && b.grp.k < 1;
+function floodHouses(dt) {
+  for (const g of boss.groups) {
+    if (g.k >= 1) continue;
+    const [cx, cz] = grpC(g);
+    if (g.ft < 0) {
+      let minX = 1e9; for (const b of g.bs) for (const e of b.ends()) minX = Math.min(minX, e.x);
+      if (flood > minX) g.ft = 0; else continue;
+    }
+    g.ft += dt; g.up = Math.max(0, g.up - dt / 2.2);             // ножки поджимаются, дом садится на воду
+    const fl = 1 - g.up;                                          // насколько уже плывёт
+    let hx = 0, hz = 0; for (const b of g.bs) { hx += b.hx; hz += b.hz; } hx /= g.bs.length; hz /= g.bs.length;
+    const home = sstep(4, 12, g.ft);                              // сначала несёт волной, потом тянет домой
+    const F = flowAt(cx, cz), Fx = F.x, Fz = F.z, cd = .3 * fl * (1 - home * .85), K = .6 * home, C = 1.5 * home;
+    g.vx += ((Fx - g.vx) * cd + K * (hx - cx) - C * g.vx) * dt;
+    g.vz += ((Fz - g.vz) * cd + K * (hz - cz) - C * g.vz) * dt;
+    // разворачивает: концы домов в разном течении
+    let tq = 0;
+    for (const b of g.bs) for (const e of b.ends()) {
+      flowAt(e.x, e.z);
+      const fx = FL.x - g.vx, fz = FL.z - g.vz, rx = e.x - cx, rz = e.z - cz;
+      tq += (rz * fx - rx * fz) * .5;
+    }
+    g.w += (tq / g.I * fl * (1 - home) - home * (.5 * g.ang + 1.5 * g.w)) * dt;
+    g.w *= Math.exp(-.6 * dt);
+    const da = g.w * dt; g.ang += da; turnGroup(g, cx, cz, da);
+    for (const o of g.bs) { o.x += g.vx * dt; o.z += g.vz * dt; }
+    if (home > .99 && Math.hypot(hx - cx, hz - cz) < .04 && Math.hypot(g.vx, g.vz) < .04 && Math.abs(g.ang) < .01 || g.ft > 40) { snapHome(g); continue; }
+    const sp = Math.min(1, Math.hypot(g.vx, g.vz));
+    for (const o of g.bs) o.mesh.rotation.z = Math.sin(time * 2.6 + o.phase) * (.025 + .06 * sp) * fl;   // качает на волне
+  }
+}
+function floodLogs(dt) {
+  const fs = boss.flying;
+  for (const f of fs) {
+    if (!f.on) {                                   // срывается со штабеля, когда до него дошла вода
+      if (flood < f.x + .8 || (f.wait -= dt) > 0) continue;
+      f.on = true; f.vx = rr(1.2, 3); f.vz = rr(-.8, .8); f.vy = rr(.5, 1.6); f.wt = rr(-4, 4); f.w = rr(-1.5, 1.5);
+    }
+    const wl = .04 + Math.sin(time * 1.3 + f.ph) * .02;
+    if (!f.wet) {                                  // летит, кувыркаясь, и шлёпается на воду
+      f.vy -= 9.8 * dt; f.y += f.vy * dt; f.tilt += f.wt * dt;
+      if (f.y <= wl) { f.y = wl; f.wet = true; f.vy = 0; f.vx *= .5; f.vz *= .5; }
+    } else {
+      f.y += (wl - f.y) * Math.min(1, 6 * dt);
+      f.tilt *= Math.exp(-6 * dt);
+      const F = flowAt(f.x, f.z), fm = Math.hypot(F.x, F.z);
+      const tx = F.x - F.z * f.sd * .45, tz = F.z + F.x * f.sd * .45;   // у каждого бревна свой боковой снос — расходятся веером
+      f.vx += (tx - f.vx) * f.cd * dt; f.vz += (tz - f.vz) * f.cd * dt;
+      if (fm > .05) f.w += Math.sin(2 * (Math.atan2(-F.z, F.x) - f.yaw)) * .5 * Math.min(2, fm) * dt;   // в потоке бревно встаёт вдоль течения
+      f.w *= Math.exp(-1.2 * dt);
+      const still = Math.exp(-2.5 * sstep(FLOOD_T + 6, FLOOD_T + 14, boss.t) * dt);   // вода успокаивается — брёвна встают
+      f.vx *= still; f.vz *= still; f.w *= still;
+    }
+    f.yaw += f.w * dt; f.x += f.vx * dt; f.z += f.vz * dt;
+    if (f.wet && f.x > flood - .6) { f.x = flood - .6; f.vx = Math.min(f.vx, boss.fv); }   // вперёд воды не уходит
+  }
+  // столкновения: бревно — бревно (капсулы), бревно — дом, берег, камни
+  const wet = fs.filter(f => f.wet), I = FL_LOG * FL_LOG / 12;
+  for (let i = 0; i < wet.length; i++) {
+    const a = wet[i], ea = logEnds(a);
+    for (let j = i + 1; j < wet.length; j++) {
+      const b = wet[j];
+      if (Math.abs(a.x - b.x) > FL_LOG + .3 || Math.abs(a.z - b.z) > FL_LOG + .3) continue;
+      const eb = logEnds(b), r = segSeg(ea[0], ea[1], eb[0], eb[1]), pen = FL_R * 2 - r.d;
+      if (pen <= 0) continue;
+      let nx = r.pa.x - r.pb.x, nz = r.pa.z - r.pb.z, l = Math.hypot(nx, nz);
+      if (l < 1e-4) { nx = a.x - b.x; nz = a.z - b.z; l = Math.hypot(nx, nz) || 1; }
+      nx /= l; nz /= l;
+      a.x += nx * pen / 2; a.z += nz * pen / 2; b.x -= nx * pen / 2; b.z -= nz * pen / 2;
+      const vn = (a.vx - b.vx) * nx + (a.vz - b.vz) * nz;
+      if (vn >= 0) continue;
+      const J = -1.25 * vn / 2;                    // почти неупругий удар, массы равны
+      a.vx += nx * J; a.vz += nz * J; b.vx -= nx * J; b.vz -= nz * J;
+      a.w += ((r.pa.z - a.z) * nx - (r.pa.x - a.x) * nz) * J / I * .25;   // удар не в центр — закручивает
+      b.w -= ((r.pb.z - b.z) * nx - (r.pb.x - b.x) * nz) * J / I * .25;
+    }
+    for (const h of blocks) {
+      if (Math.abs(h.x - a.x) > h.len / 2 + 1.6 || Math.abs(h.z - a.z) > h.len / 2 + 1.6) continue;
+      const ec = logEnds(a), [h1, h2] = h.ends(), r = segSeg(ec[0], ec[1], h1, h2), pen = HALF_W + FL_R + .06 - r.d;
+      if (pen <= 0) continue;
+      const [nx, nz] = awayDir(a, h, r);
+      const g = floating(h) ? h.grp : null, mi = g ? 1 / g.mass : 0, k = 1 / (1 + mi);   // дом тяжелее — сдвигается меньше
+      a.x += nx * pen * k; a.z += nz * pen * k;
+      if (g) for (const o of g.bs) { o.x -= nx * pen * (1 - k); o.z -= nz * pen * (1 - k); }
+      const vn = (a.vx - (g ? g.vx : 0)) * nx + (a.vz - (g ? g.vz : 0)) * nz;
+      if (vn >= 0) continue;
+      const J = -1.3 * vn / (1 + mi);
+      a.vx += nx * J; a.vz += nz * J;
+      a.w += ((r.pa.z - a.z) * nx - (r.pa.x - a.x) * nz) * J / I * .25;
+      if (g) {                                     // бревно толкает и разворачивает дом
+        g.vx -= nx * J * mi; g.vz -= nz * J * mi;
+        const [cx, cz] = grpC(g);
+        g.w -= ((r.pb.z - cz) * nx - (r.pb.x - cx) * nz) * J / g.I;
+      }
+    }
+    for (const e of logEnds(a)) {                  // берег
+      const sd = sdWater(e.x, e.z) + FL_R + .05;
+      if (sd <= 0) continue;
+      const [gx, gz] = waterGrad(e.x, e.z);
+      a.x -= gx * sd; a.z -= gz * sd;
+      const vn = a.vx * gx + a.vz * gz;
+      if (vn > 0) { a.vx -= gx * vn * 1.3; a.vz -= gz * vn * 1.3; a.w += ((e.z - a.z) * gx - (e.x - a.x) * gz) * vn * .8; }
+    }
+    const n = pushOutRocks(a, .3);
+    if (n) { const vn = a.vx * n[0] + a.vz * n[1]; if (vn < 0) { a.vx -= n[0] * vn * 1.3; a.vz -= n[1] * vn * 1.3; } }
+  }
+  for (const f of fs) { f.m.position.set(f.x, f.y, f.z); f.m.rotation.set(f.tilt, f.yaw - Math.PI / 2, 0); }
+}
+function houseContacts(moving) {
+  // дома не налезают друг на друга и на лавку: крыша к крыше, несколько проходов, скорость в соседа гасится
+  const mv = b => !!b.grp && (moving || floating(b));
+  for (let it = 0; it < 3; it++) for (let i = 0; i < blocks.length; i++) for (let j = i + 1; j < blocks.length; j++) {
+    const a = blocks[i], b = blocks[j], A = mv(a), B = mv(b);
+    if (a.grp && a.grp === b.grp || !A && !B || Math.abs(a.x - b.x) > (a.len + b.len) / 2 + 2 || Math.abs(a.z - b.z) > (a.len + b.len) / 2 + 2) continue;
+    const [a1, a2] = a.ends(), [b1, b2] = b.ends(), r = segSeg(a1, a2, b1, b2), pen = ROOF_W * 2 - r.d;
+    if (pen <= 0) continue;
+    const [nx, nz] = awayDir(a, b, r);
+    const ma = A ? a.grp.mass : 1e9, mb = B ? b.grp.mass : 1e9, ka = mb / (ma + mb), kb = 1 - ka;
+    if (A) for (const o of a.grp.bs) { o.x += nx * pen * ka; o.z += nz * pen * ka; }
+    if (B) for (const o of b.grp.bs) { o.x -= nx * pen * kb; o.z -= nz * pen * kb; }
+    const va = A ? a.grp : { vx: 0, vz: 0 }, vb = B ? b.grp : { vx: 0, vz: 0 };
+    const vn = (va.vx - vb.vx) * nx + (va.vz - vb.vz) * nz;
+    if (vn >= 0) continue;
+    const J = -(moving ? 1 : 1.25) * vn / (1 / ma + 1 / mb);   // на воде дома слегка отскакивают
+    if (A) { va.vx += nx * J / ma; va.vz += nz * J / ma; if (!moving) { const [cx, cz] = grpC(a.grp); a.grp.w += ((r.pa.z - cz) * nx - (r.pa.x - cx) * nz) * J / a.grp.I; } }
+    if (B) { vb.vx -= nx * J / mb; vb.vz -= nz * J / mb; if (!moving) { const [cx, cz] = grpC(b.grp); b.grp.w -= ((r.pb.z - cz) * nx - (r.pb.x - cx) * nz) * J / b.grp.I; } }
+  }
+  for (const g of boss.groups) {
+    if (!moving && (g.ft < 0 || g.k >= 1)) continue;
+    for (const b of g.bs) for (const e of b.ends()) {              // только по дну озера / по воде
+      const sd = sdWater(e.x, e.z) + HALF_W + .2;
+      if (sd > 0) {
+        const [gx, gz] = waterGrad(e.x, e.z); for (const o of g.bs) { o.x -= gx * sd; o.z -= gz * sd; }
+        const vn = g.vx * gx + g.vz * gz; if (vn > 0) { g.vx -= gx * vn; g.vz -= gz * vn; }
+      }
+    }
+  }
 }
 function updateBoss(dt) {
   if (boss.say > 0) {                                // реплика над корабликом после потопа
@@ -1922,67 +2084,38 @@ function updateBoss(dt) {
   if (!boss.st) return;
   boss.t += dt;
   const moving = boss.st === 1;
-  if (!moving) flood = DAM_X + (RX + 16 - DAM_X) * sstep(0, 1, boss.t / FLOOD_T) ** .7;   // плавно трогается у дамбы, к востоку стихает
-  for (const g of boss.groups) {
-    if (moving) {
-      if ((g.wait -= dt) > 0) continue;
-      g.up = Math.min(1, g.up + dt / 1.2);
-      if (g.up < 1) { g.vx = g.vz = 0; }
-      else {                                         // ползут к пауку
-        let cx = 0, cz = 0; for (const b of g.bs) { cx += b.x; cz += b.z; } cx /= g.bs.length; cz /= g.bs.length;
-        const tx = boat.x - cx, tz = boat.z - cz, d = Math.hypot(tx, tz) || 1, sp = (g.stun -= dt) > 0 ? 0 : g.speed;
-        g.vx += (tx / d * sp - g.vx) * Math.min(1, 1.6 * dt); g.vz += (tz / d * sp - g.vz) * Math.min(1, 1.6 * dt);
-      }
-      for (const b of g.bs) { b.x += g.vx * dt; b.z += g.vz * dt; }
-    } else {                                         // волна подхватывает дом и несёт на его место
-      // вода дошла — ножки поджимаются, дом всплывает и неспешно плывёт домой; вперёд воды не уходит
-      const b = g.bs[0];
-      if (g.ft < 0 && flood > Math.min(b.sx, b.hx) - 3) g.ft = 0;
-      if (g.ft >= 0) { g.ft += dt; g.up = Math.max(0, g.up - dt / 1.6); }
-      const k = g.k = g.ft < 0 ? 0 : sstep(0, 1, (g.ft - .6) / g.dur);
-      let tx = mix(b.sx, b.hx, k);
-      if (b.hx > b.sx) tx = Math.min(tx, Math.max(b.sx, flood - 2));
-      const dx = tx - b.x, dz = mix(b.sz, b.hz, k) - b.z, rock = Math.sin(k * Math.PI);
-      for (const o of g.bs) { o.x += dx; o.z += dz; o.mesh.rotation.z = rock * Math.sin(time * 3 + o.phase) * .07; }
+  if (!moving) {                                     // плавно трогается у дамбы, к востоку стихает
+    const prev = flood;
+    flood = DAM_X + (RX + 16 - DAM_X) * sstep(0, 1, boss.t / FLOOD_T) ** .7;
+    boss.fv = Math.max(1.5, (flood - prev) / Math.max(dt, 1e-4));
+    floodHouses(dt);
+  } else for (const g of boss.groups) {
+    if ((g.wait -= dt) > 0) continue;
+    g.up = Math.min(1, g.up + dt / 1.2);
+    if (g.up < 1) { g.vx = g.vz = 0; }
+    else {                                         // ползут к пауку
+      const [cx, cz] = grpC(g);
+      const tx = boat.x - cx, tz = boat.z - cz, d = Math.hypot(tx, tz) || 1, sp = (g.stun -= dt) > 0 ? 0 : g.speed;
+      g.vx += (tx / d * sp - g.vx) * Math.min(1, 1.6 * dt); g.vz += (tz / d * sp - g.vz) * Math.min(1, 1.6 * dt);
     }
-    for (const b of g.bs) b.lift = g.up * HOUSE_H;
+    for (const b of g.bs) { b.x += g.vx * dt; b.z += g.vz * dt; }
   }
-  if (moving) {
-    // дома не налезают друг на друга и на лавку: крыша к крыше, несколько проходов, скорость в соседа гасится
-    for (let it = 0; it < 3; it++) for (let i = 0; i < blocks.length; i++) for (let j = i + 1; j < blocks.length; j++) {
-      const a = blocks[i], b = blocks[j];
-      if (a.grp === b.grp || Math.abs(a.x - b.x) > (a.len + b.len) / 2 + 2 || Math.abs(a.z - b.z) > (a.len + b.len) / 2 + 2) continue;
-      const [a1, a2] = a.ends(), [b1, b2] = b.ends(), r = segSeg(a1, a2, b1, b2), pen = ROOF_W * 2 - r.d;
-      if (pen <= 0) continue;
-      const [nx, nz] = awayDir(a, b, r), ka = a.grp ? (b.grp ? .5 : 1) : 0, kb = 1 - ka;
-      if (a.grp) {
-        for (const o of a.grp.bs) { o.x += nx * pen * ka; o.z += nz * pen * ka; }
-        const vn = a.grp.vx * nx + a.grp.vz * nz; if (vn < 0) { a.grp.vx -= vn * nx; a.grp.vz -= vn * nz; }
-      }
-      if (b.grp) {
-        for (const o of b.grp.bs) { o.x -= nx * pen * kb; o.z -= nz * pen * kb; }
-        const vn = b.grp.vx * nx + b.grp.vz * nz; if (vn > 0) { b.grp.vx -= vn * nx; b.grp.vz -= vn * nz; }
+  for (const g of boss.groups) for (const b of g.bs) b.lift = g.up * HOUSE_H;
+  houseContacts(moving);
+  if (moving) for (const g of boss.groups) {
+    for (const b of g.bs) {
+      if (g.up < 1 || g.stun > 0) continue;
+      // упёрся в паука — толкает его и отскакивает
+      const [a1, a2] = b.ends(), q = ptSeg(boat, a1, a2), l = Math.hypot(boat.x - q.x, boat.z - q.z) || 1e-4;
+      if (l < HALF_W + .85) {
+        const nx = (boat.x - q.x) / l, nz = (boat.z - q.z) / l;
+        spider.px += nx * 3.2; spider.pz += nz * 3.2;
+        g.vx = -nx * 1.6; g.vz = -nz * 1.6; g.stun = .7;
+        for (const o of g.bs) o.vh = 1.4;           // подпрыгивает
       }
     }
-    for (const g of boss.groups) {
-      for (const b of g.bs) {
-        for (const e of b.ends()) {                  // только по дну озера
-          const sd = sdWater(e.x, e.z) + HALF_W + .2;
-          if (sd > 0) { const [gx, gz] = waterGrad(e.x, e.z); for (const o of g.bs) { o.x -= gx * sd; o.z -= gz * sd; } }
-        }
-        if (g.up < 1 || g.stun > 0) continue;
-        // упёрся в паука — толкает его и отскакивает
-        const [a1, a2] = b.ends(), q = ptSeg(boat, a1, a2), l = Math.hypot(boat.x - q.x, boat.z - q.z) || 1e-4;
-        if (l < HALF_W + .85) {
-          const nx = (boat.x - q.x) / l, nz = (boat.z - q.z) / l;
-          spider.px += nx * 3.2; spider.pz += nz * 3.2;
-          g.vx = -nx * 1.6; g.vz = -nz * 1.6; g.stun = .7;
-          for (const o of g.bs) o.vh = 1.4;           // подпрыгивает
-        }
-      }
-      const k = Math.min(1, Math.hypot(g.vx, g.vz)) * g.up;
-      for (const b of g.bs) b.mesh.rotation.z = Math.sin(time * 9 + b.phase) * .035 * k;   // переваливается
-    }
+    const k = Math.min(1, Math.hypot(g.vx, g.vz)) * g.up;
+    for (const b of g.bs) b.mesh.rotation.z = Math.sin(time * 9 + b.phase) * .035 * k;   // переваливается
   }
   // ножки: метахрональная волна, как у многоножки; шаг вдоль скорости группы
   let n = 0;
@@ -2013,20 +2146,10 @@ function updateBoss(dt) {
   }
   if (boss.legs.length) hlegs.forEach(m => { m.instanceMatrix.needsUpdate = true; });
   if (moving) return;
-  // брёвна: по очереди сползают со штабеля на воду и плывут по озеру, каждое к своему месту, не обгоняя волну
-  for (const f of boss.flying) {
-    const m = f.m;
-    if (f.ft < 0) { if ((f.wait -= dt) > 0) continue; f.ft = 0; }
-    f.ft += dt;
-    const u = sstep(0, 1, f.ft / 1.8), k = f.k = sstep(0, 1, (f.ft - 1) / f.dur), arc = Math.sin(k * Math.PI);
-    const x0 = f.sx + 1.4 * u;                                                          // съезжает со штабеля
-    f.x = Math.min(mix(x0, f.tx, k), Math.max(x0, flood - 1.5));
-    f.z = mix(f.sz, f.tz, k) + arc * Math.sin(f.ph) * 2.5;                              // волна разносит веером
-    m.rotation.y += arc * Math.cos(f.ph) * .7 * dt;                                     // поворачивает в потоке
-    f.y = mix(f.sy, mix(.05, .03 + Math.sin(time * 1.3 + f.ph) * .02, 1 - drainAt(f.x)), u);
-    m.position.set(f.x, f.y, f.z);
-  }
-  if (boss.t > FLOOD_T + .8 && boss.flying.every(f => f.k >= 1) && boss.groups.every(g => g.k >= 1)) finishFlood();
+  floodLogs(dt);
+  // всё успокоилось: дома на местах, брёвна почти стоят
+  const calm = boss.flying.every(f => f.wet) && boss.flying.reduce((s, f) => s + Math.hypot(f.vx, f.vz), 0) / (boss.flying.length || 1) < .05;
+  if (boss.t > FLOOD_T + 2 && (calm && boss.groups.every(g => g.k >= 1) || boss.t > FLOOD_T + 32)) finishFlood();
 }
 function resetBoss() {
   Object.assign(boss, { st: 0, t: 0, near: false, damNear: false, say: 0, camBack: false, groups: [], legs: [], flying: [] });
@@ -2189,7 +2312,7 @@ drawPlate(outroEl, ['the water is gone · the village rests', 'R — another vil
 // ---------- кровавая луна: на время босса всё белое становится красным (как затмение), чёрное остаётся ----------
 // Один слой #blood с mix-blend-mode multiply над сценой и всем UI: белый × красный = красный, чёрный = чёрный.
 // Переход не прозрачностью (дала бы розовый), а 16 ступенями Байера 4×4: пиксели краснеют по одному — тоже однобитно.
-const BLOOD = '#d6121b', bloodEl = document.getElementById('blood'), eclipseEl = document.getElementById('eclipse');
+const BLOOD = '#d6121b', bloodEl = document.getElementById('blood');
 const blood = { k: 0, to: 0, rate: 1, lvl: -1 };
 const bloodTiles = Array.from({ length: 17 }, (_, lvl) => {
   const c = document.createElement('canvas'); c.width = c.height = 4;
@@ -2197,28 +2320,6 @@ const bloodTiles = Array.from({ length: 17 }, (_, lvl) => {
   for (let i = 0; i < 16; i++) { x.fillStyle = BAYER[i] < lvl ? BLOOD : '#fff'; x.fillRect(i & 3, i >> 2, 1, 1); }
   return c.toDataURL();
 });
-// затмение: чёрный диск, тонкий обод и корона лучами; дизер по Байеру, появляется теми же ступенями
-function drawEclipse(lvl) {
-  const N = 84, C = N / 2, R0 = 14, ctx = eclipseEl.getContext('2d');
-  if (eclipseEl.width !== N) pxSize(eclipseEl, N, N, 3);
-  const im = ctx.createImageData(N, N), d = im.data;
-  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    const dx = x + .5 - C, dy = y + .5 - C, r = Math.hypot(dx, dy), a = Math.atan2(dy, dx), b = BAYER[(y & 3) * 4 + (x & 3)];
-    if (b >= lvl) continue;                          // ещё не проявился
-    let v = -1;                                      // -1 — прозрачно, 0 — чёрный, 1 — белый
-    if (r < R0) v = 0;
-    else if (r < R0 + 1.2) v = 1;                    // обод
-    else {
-      const ray = Math.max(0, Math.cos(a * 9 + Math.sin(a * 4) * 1.6)) ** 6 * .55 + Math.max(0, Math.cos(a * 5 + 2)) ** 10 * .35;
-      const f = Math.exp(-(r - R0) / 4.2) + ray * Math.exp(-(r - R0) / 12);
-      if (f * 16 > b + .5) v = 1;
-      else if (r < R0 + 6) v = 0;                    // тёмный ореол — корона читается и на светлом
-    }
-    if (v < 0) continue;
-    const i = (y * N + x) * 4; d[i] = d[i + 1] = d[i + 2] = v * 255; d[i + 3] = 255;
-  }
-  ctx.putImageData(im, 0, 0);
-}
 function setBlood(to, sec, now = false) { blood.to = to; blood.rate = 1 / sec; if (now) blood.k = to; }
 function updateBlood(dt) {
   blood.k += Math.sign(blood.to - blood.k) * Math.min(Math.abs(blood.to - blood.k), blood.rate * dt);
@@ -2230,8 +2331,6 @@ function updateBlood(dt) {
     const S = 2 / (devicePixelRatio || 1);           // пиксель перехода = 2 физических, как у баблов
     bloodEl.style.background = lvl === 16 ? BLOOD : `url(${bloodTiles[lvl]}) 0 0 / ${4 * S}px ${4 * S}px repeat`;
   }
-  eclipseEl.style.display = lvl ? 'block' : 'none';
-  if (lvl) drawEclipse(lvl);
 }
 
 // ---------- картинки на билетах: фон приглушён и дизерится, а то, что продаёт билет, — чисто белым поверх ----------
