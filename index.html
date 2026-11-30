@@ -1533,7 +1533,7 @@ function followCam(dt) {
   }
   const sc = sun.shadow.camera;
   const shadowHalf = h => { if (sc.right !== h) { Object.assign(sc, { left: -h, right: h, top: h, bottom: -h }); sc.updateProjectionMatrix(); } };
-  if (won && drain > .35 && spider.st < 2) {         // вода уходит: камера медленно облетает кораблик на 360°, чуть отъезжая
+  if (won && drain > .35 && camS.orbit < ORBIT_T && !boss.st) {         // вода уходит: камера медленно облетает кораблик на 360°, чуть отъезжая
     camS.orbit += dt;
     const u = clamp01(camS.orbit / ORBIT_T);
     controls.maxDistance = 90; shadowHalf(80);
@@ -1572,11 +1572,11 @@ const LEG_H = 1.35;                     // высота днища на нога
 const KNEEL_H = .1;                     // днище, лежащее на сложенных ногах
 const FOLD_TH = [-.03, Math.PI + .02, -.02];   // сложено: бедро назад, голень вперёд, лапка назад — гармошкой
 
-const WAKE_T = 2.4, UNFOLD_T = 5.9, SHAKE_T = 1.4;   // встаёт под весом, потом отряхивается
+const UNFOLD_T = 4.3, SHAKE_T = 1.2, RISE_DRAIN = .42;   // встаёт под весом, пока уходит вода (с drain .42 до 1), потом отряхивается
 const FLAT_TH = [-.07, -.02, -.03];     // лежит: ноги раскинуты во все стороны плашмя по дну
 const splayA = j => .35 + j * .8;       // азимут лежащей ноги: веером от носа к корме
-const RISE_T = 1.1;                      // одна нога встаёт за RISE_T
-const RISE_ORDER = [[0, 0], [3, .35], [4, .7], [7, 2.2], [1, 2.8], [6, 3.4], [2, 4], [5, 4.6]];   // сначала тренога, потом остальные
+const RISE_T = 1;                        // одна нога встаёт за RISE_T
+const RISE_ORDER = [[0, 0], [3, .3], [4, .6], [7, 1.6], [1, 2], [6, 2.4], [2, 2.8], [5, 3.2]];   // сначала тренога, потом остальные
 const HANG_TH = [-.35, -1.35, -1.5];      // висит: бедро чуть вниз, голень и лапка вниз
 // поза свободной ноги: хочет висеть вниз, но каждое звено не уходит под землю — у низкого корпуса нога лежит плашмя,
 // у высокого — свисает; sway — качание, отряхивание
@@ -1590,9 +1590,26 @@ function limpPose(L, th, sway) {
 }
 // ноги без контура (alpha .3): тонкие, иначе чёрные рёбра съедят их целиком, а на тёмном дне их не видно
 const legMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+// вода — маска: часть ноги под поверхностью там, где ещё не высохло (тот же шум луж, что в шейдере дна), не рисуется.
+// Ноги лежат на дне невидимыми и поднимаются из воды; ножки домов в потопе тоже уходят под воду
+const LEG_WL = .07;                       // уровень воды для маски: лежащая на дне нога целиком под ним
 legMat.onBeforeCompile = sh => {
   blackShadows(sh);
-  sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', 'gl_FragColor = vec4(outgoingLight, .3);');
+  sh.uniforms.uDrain = puddleU.uDrain; sh.uniforms.uFront = puddleU.uFront;
+  sh.vertexShader = 'varying vec3 vLW;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
+    vec4 lw = vec4(transformed, 1.);
+    #ifdef USE_INSTANCING
+      lw = instanceMatrix * lw;
+    #endif
+    vLW = (modelMatrix * lw).xyz;`);
+  sh.fragmentShader = 'uniform float uDrain, uFront; varying vec3 vLW;\n' + GLSL_NOISE + GLSL_WORLD + sh.fragmentShader.replace('#include <opaque_fragment>', `
+    if (vLW.y < ${LEG_WL} && sdWater(vLW.xz) < 0.) {
+      float pn = vnoise(vLW.xz*.15) * .7 + vnoise(vLW.xz*.5 + 7.) * .3;
+      float dr = uDrain * smoothstep(uFront - 6., uFront, vLW.x);
+      bool dry = dr > 0. && vLW.x > ${DAM_X}. + 1.5 && pn < mix(-.05, .62, dr);
+      if (!dry || uDrain < .95) discard;          // пока вода не ушла совсем — всё, что ниже её уровня, под водой
+    }
+    gl_FragColor = vec4(outgoingLight, .3);`);
 };
 const segGeo = (r0, r1, l) => { const g = new THREE.CylinderGeometry(r1, r0, l, 6); g.translate(0, l / 2, 0); return g; };
 // звено-«скульптура»: тонкая гранёная трубка с изломами и наплывами-швами; ось — +Y, изгиб в плоскости ноги (локальная Z)
@@ -1735,16 +1752,13 @@ function updateSpider(dt) {
   spider.rt = drain > .95 ? spider.rt + dt : 0;      // отражение в лужах проявляется не сразу, а после паузы
   spider.t += dt;
   let roll = 0, pitch = 0;
-  if (spider.st === 1) {                           // вода уходит: из-под днища проступают поджатые ноги
+  if (spider.st === 1) {                           // вода уходит; ноги лежат на дне, под водой их не видно
     spider.h += (KNEEL_H - spider.h) * Math.min(1, 1.5 * dt);
-    if (outroShown && camS.orbit >= ORBIT_T && (spider.wait += dt) > 1.2) { spider.st = 2; spider.t = 0; document.getElementById('outro').style.opacity = 0; }
-  } else if (spider.st === 2) {
-    roll = Math.sin(spider.t * 47) * .025 * (bump(spider.t, 1.2, .3) + bump(spider.t, 1.75, .3));   // вздрагивает
-    if (spider.t > WAKE_T) {
+    if (drain >= RISE_DRAIN) {                     // встаёт прямо из уходящей воды — к концу ухода уже стоит
       spider.st = 3; spider.t = 0; spider.hv = 0; spider.ro = 0; spider.rov = 0; spider.pi = 0; spider.piv = 0;
       for (const L of spider.legs) {
         restFoot(L, L.rest);
-        const o = RISE_ORDER.find(r => r[0] === spider.legs.indexOf(L)); L.t0 = o[1]; L.shk = rr(1.2, 3.8); L.planted = false;
+        const o = RISE_ORDER.find(r => r[0] === spider.legs.indexOf(L)); L.t0 = o[1]; L.shk = rr(.9, 3); L.planted = false;
       }
     }
   } else if (spider.st === 3) {
@@ -1767,8 +1781,8 @@ function updateSpider(dt) {
     roll += (Math.sin(u * 41) + Math.sin(u * 23 + 2) * .6) * .035 * d; pitch += Math.sin(u * 33 + 1) * .03 * d;
     spider.h += Math.sin(u * 29) * .02 * d;
     if (R() < dt * 30 * d) drip(boat.g.position, .35);   // с корпуса летят капли
-    if (u > UNFOLD_T + SHAKE_T) {
-      spider.st = 4; spider.t = 0;
+    if (u > UNFOLD_T + SHAKE_T && camS.orbit >= ORBIT_T) {   // ходить — когда камера закончила облёт
+      spider.st = 4; spider.t = 0; outroEl.style.opacity = 0;
       for (const L of spider.legs) { L.foot.copy(L.rest); L.st = -1; }
     }
   } else if (spider.st === 5) {
@@ -2364,7 +2378,7 @@ function drawPlate(c, lines, { seed = 5, k = 2 } = {}) {
   lines.forEach((t, i) => inkText(ctx, t, W / 2, M + 5 + LH * (i + .5) + 1, { center: true }));
 }
 const outroEl = document.getElementById('outro');
-drawPlate(outroEl, ['the water is gone · the village rests', 'R — another village']);
+drawPlate(outroEl, ['the water is gone · the village rests']);
 
 // ---------- кровавая луна: на время босса всё белое становится красным (как затмение), чёрное остаётся ----------
 // Один слой #blood с mix-blend-mode multiply над сценой и всем UI: белый × красный = красный, чёрный = чёрный.
