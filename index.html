@@ -175,6 +175,7 @@ Object.assign(sun.shadow.camera, { left: -54, right: 54, top: 54, bottom: -54, n
 sun.shadow.bias = -0.0015;
 sun.shadow.normalBias = 0.05;
 scene.add(sun, sun.target);
+sun.shadow.autoUpdate = false;                   // большую карту рисуем только когда что-то сдвинулось (gateShadows)
 // своя тень у кораблика (и паучьих ног): маленькая карта вокруг него, каждый кадр на любой ступени — всегда чёткая.
 // света не даёт (0), только тень; в общую карту кораблик не попадает (слой 2), см. BOAT_SHADOW и frame()
 const boatSun = new THREE.DirectionalLight(0xffffff, 0);
@@ -1536,7 +1537,7 @@ function followCam(dt) {
     camS.orbit += dt;
     const u = clamp01(camS.orbit / ORBIT_T);
     controls.maxDistance = 90; shadowHalf(80);
-    camOn(boat.x, boat.z, 1 + .75 * Math.sin(Math.PI * u), Math.PI * 2 * sstep(0, 1, u), dt);
+    camOn(boat.x, boat.z, 1 + .45 * Math.sin(Math.PI * u), Math.PI * 2 * sstep(0, 1, u), dt);
     if (drain >= 1 && !outroShown) { outroShown = true; outroEl.style.opacity = 1; }
     return;
   }
@@ -1571,10 +1572,22 @@ const LEG_H = 1.35;                     // высота днища на нога
 const KNEEL_H = .1;                     // днище, лежащее на сложенных ногах
 const FOLD_TH = [-.03, Math.PI + .02, -.02];   // сложено: бедро назад, голень вперёд, лапка назад — гармошкой
 
-const WAKE_T = 2.4, UNFOLD_T = 7 * .55 + 1.3, SHAKE_T = 1.2;   // ноги встают по одной, потом корпус отряхивается
+const WAKE_T = 2.4, UNFOLD_T = 5.9, SHAKE_T = 1.4;   // встаёт под весом, потом отряхивается
 const FLAT_TH = [-.07, -.02, -.03];     // лежит: ноги раскинуты во все стороны плашмя по дну
 const splayA = j => .35 + j * .8;       // азимут лежащей ноги: веером от носа к корме
-const RISE_T = 1.3, RISE_GAP = .55;     // нога встаёт за RISE_T, следующая — через RISE_GAP
+const RISE_T = 1.1;                      // одна нога встаёт за RISE_T
+const RISE_ORDER = [[0, 0], [3, .35], [4, .7], [7, 2.2], [1, 2.8], [6, 3.4], [2, 4], [5, 4.6]];   // сначала тренога, потом остальные
+const HANG_TH = [-.35, -1.35, -1.5];      // висит: бедро чуть вниз, голень и лапка вниз
+// поза свободной ноги: хочет висеть вниз, но каждое звено не уходит под землю — у низкого корпуса нога лежит плашмя,
+// у высокого — свисает; sway — качание, отряхивание
+function limpPose(L, th, sway) {
+  let y = L.hw.y;
+  for (let j = 0; j < 3; j++) {
+    const want = HANG_TH[j] + (j ? sway * (j === 2 ? 1.3 : 1) : sway * .3);
+    th[j] = Math.max(want, Math.asin(Math.max(-1, Math.min(1, -(y - .02) / LEG_L[j]))));
+    y += LEG_L[j] * Math.sin(th[j]);
+  }
+}
 // ноги без контура (alpha .3): тонкие, иначе чёрные рёбра съедят их целиком, а на тёмном дне их не видно
 const legMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
 legMat.onBeforeCompile = sh => {
@@ -1728,23 +1741,35 @@ function updateSpider(dt) {
   } else if (spider.st === 2) {
     roll = Math.sin(spider.t * 47) * .025 * (bump(spider.t, 1.2, .3) + bump(spider.t, 1.75, .3));   // вздрагивает
     if (spider.t > WAKE_T) {
-      spider.st = 3; spider.t = 0;
+      spider.st = 3; spider.t = 0; spider.hv = 0; spider.ro = 0; spider.rov = 0; spider.pi = 0; spider.piv = 0;
       for (const L of spider.legs) {
         restFoot(L, L.rest);
-        L.t0 = spider.legs.indexOf(L) * RISE_GAP;
+        const o = RISE_ORDER.find(r => r[0] === spider.legs.indexOf(L)); L.t0 = o[1]; L.shk = rr(1.2, 3.8); L.planted = false;
       }
     }
   } else if (spider.st === 3) {
+    // вес: высота и крен — пружины. Чем больше ног уперлось, тем выше корпус; заваливается туда, где опоры нет
     const u = spider.t;
-    spider.h = mix(KNEEL_H, LEG_H, sstep(1.6, UNFOLD_T, u));   // корпус поднимается, когда ноги начали упираться
+    let sup = 0, ux = 0, uz = 0;
+    for (const L of spider.legs) {
+      const k = sstep(.35, 1, clamp01((u - L.t0) / RISE_T));   // насколько нога уже держит
+      sup += k;
+      const az = LEG_A[L.j]; ux += (1 - k) * Math.cos(az); uz += (1 - k) * Math.sin(az) * L.s;
+      if (k > .97 && !L.planted) { L.planted = true; spider.rov += rr(-.5, .5); spider.piv += rr(-.4, .4); spider.hv -= .5; }   // упёрлась — корпус вздрагивает
+    }
+    const lean = sstep(.3, 2.5, sup) * (1 - sstep(6, 8, sup));   // пока стоит на части ног — кренится
+    const hT = mix(KNEEL_H, LEG_H, sstep(0, 8, sup * 1.05) ** .85);
+    spider.hv += (38 * (hT - spider.h) - 6 * spider.hv) * dt; spider.h += spider.hv * dt;
+    spider.rov += (30 * (uz / 8 * .5 * lean - spider.ro) - 4 * spider.rov) * dt; spider.ro += spider.rov * dt;
+    spider.piv += (30 * (-ux / 8 * .4 * lean - spider.pi) - 4 * spider.piv) * dt; spider.pi += spider.piv * dt;
+    roll = spider.ro; pitch = spider.pi;
     const d = sstep(UNFOLD_T - .2, UNFOLD_T + .2, u) * (1 - sstep(UNFOLD_T + .3, UNFOLD_T + SHAKE_T, u));   // встал — отряхивается
-    roll = (Math.sin(u * 41) + Math.sin(u * 23 + 2) * .6) * .035 * d; pitch = Math.sin(u * 33 + 1) * .03 * d;
-    spider.h += Math.sin(u * 29) * .025 * d;
+    roll += (Math.sin(u * 41) + Math.sin(u * 23 + 2) * .6) * .035 * d; pitch += Math.sin(u * 33 + 1) * .03 * d;
+    spider.h += Math.sin(u * 29) * .02 * d;
     if (R() < dt * 30 * d) drip(boat.g.position, .35);   // с корпуса летят капли
     if (u > UNFOLD_T + SHAKE_T) {
       spider.st = 4; spider.t = 0;
       for (const L of spider.legs) { L.foot.copy(L.rest); L.st = -1; }
-      drawBubble('it had legs all along'); bubble.style.opacity = 1; spider.say = 3.5;
     }
   } else if (spider.st === 5) {
     spider.h = mix(spider.h0, -.02, sstep(.5, 2.6, spider.t));
@@ -1785,7 +1810,11 @@ function updateSpider(dt) {
       for (let j = 0; j < 3; j++) th[j] = mix(L.p0[j + 1], th[j], sstep(j === 1 ? 0 : .2, 1, k));
       poseLeg(L, a, th); return;
     }
-    if (spider.st === 3) {                           // нога встаёт: сначала поднимается колено, потом голень и лапка опускаются на место
+    if (spider.st === 3) {                           // свободная нога висит и качается (какие-то стряхивают воду), потом встаёт
+      const fb = bump(spider.t - L.shk, 0, .5);
+      limpPose(L, th, Math.sin(time * 2.4 + i * 1.7) * .12 * sstep(.3, .9, spider.h) + Math.sin(spider.t * 52 + i) * .25 * fb);
+      if (fb > .3 && R() < dt * 50 * fb) drip(L.knots[1].position, .5);
+      a = mix(a, LEG_A[L.j], sstep(.3, 1, spider.h));   // повисая, ноги сходятся под корпус
       const k = clamp01((spider.t - L.t0) / RISE_T);
       if (k > 0) {
         const t = ikLeg(L, L.rest);
@@ -1796,8 +1825,9 @@ function updateSpider(dt) {
         th[2] = mix(th[2], t[3], sstep(.35, 1, k));
         if (k < .7 && R() < dt * 6) drip(L.knots[0].position, .15);   // мокрая — капает
       }
-    } else if (spider.st === 2) {                    // лежит; пара ног дёргается во сне
-      th[0] += .25 * (i === 0 ? bump(spider.t, 1.2, .35) : i === 5 ? bump(spider.t, 1.75, .35) : i === 3 ? bump(spider.t, 2.05, .3) : 0);
+    } else {                                         // лежит: ноги плашмя по дну
+      limpPose(L, th, 0);
+      if (spider.st === 2) th[0] += .25 * (i === 0 ? bump(spider.t, 1.2, .35) : i === 5 ? bump(spider.t, 1.75, .35) : i === 3 ? bump(spider.t, 2.05, .3) : 0);   // пара ног дёргается во сне
     }
     poseLeg(L, a, th);
   });
@@ -2774,6 +2804,16 @@ function setTier(t) {
   if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.setScalar(ms); sun.shadow.map?.dispose(); sun.shadow.map = null; }
   resize();
 }
+// мир неподвижен (вода ушла, дома осели, босса нет), а солнце и рамка теней на месте — карта теней та же,
+// перерисовывать её не нужно. Это половина работы видеокарты: облёт камеры вокруг кораблика идёт ровно.
+// Кораблик и ноги паука — в своей маленькой карте boatSun (слой 2), она обновляется каждый кадр.
+const shadowKey = { x: NaN, z: NaN, h: 0 };
+function gateShadows() {
+  const t = sun.target.position, h = sun.shadow.camera.right;
+  const still = won && drain >= 1 && !boss.st && t.x === shadowKey.x && t.z === shadowKey.z && h === shadowKey.h;
+  if (!still) sun.shadow.needsUpdate = true;
+  shadowKey.x = t.x; shadowKey.z = t.z; shadowKey.h = h;
+}
 function step(dt) {
   time += dt;
 
@@ -2808,6 +2848,7 @@ function step(dt) {
   if (!updateSpider(dt)) updateBoat(dt);
   updateBoss(dt);
   followCam(dt);
+  gateShadows();
   updateTags(dt);
   updateBlood(dt);
 }
