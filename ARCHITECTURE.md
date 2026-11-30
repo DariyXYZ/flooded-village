@@ -230,7 +230,7 @@ Each house has `refl` (EdgesGeometry line segments, mirrored `scale.y = −1`) a
 5. **Shadow snapping in `followCam()`** stays in place.
 6. **Dark tones:** avoid large areas sitting on the 0.03 / 0.045 thresholds; remember gamma.
 7. **Minimal HUD text:** intro bubbles, outro line, the `n / 100` tag over the dam, the coin wallet over the boat (E) and the `+N` coin pop-ups. All are pixel canvases thresholded to pure black/white (`crisp`) — no grey, no DOM text in the world view.
-8. **Camera is fixed at 45°** (`enableRotate = false`) during play. Exception: the ending — `camOn(x, z, dist, theta)` keeps the camera on the boat with exponential smoothing; while the water drains it orbits the boat 360° (`ORBIT_T` 12 s, `camS.orbit`), and the spider stands up during the orbit and may walk only after it. The flood and the return to play also use `camOn` (always on the boat).
+8. **Camera is fixed at 45°** (`enableRotate = false`) during play. Exception: the ending — `camOn(x, z, dist, theta)` keeps the camera on the boat with exponential smoothing; while the water drains it pulls back and comes back in (`ORBIT_T` 12 s, `camS.orbit`, no rotation), and the spider stands up during the orbit and may walk only after it. The flood and the return to play also use `camOn` (always on the boat).
 9. Keyboard uses `e.code`; ignore `e.repeat` for one-shot actions; clear keys on `blur`.
 10. Keep it a single file with no build step.
 

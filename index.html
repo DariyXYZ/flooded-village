@@ -1503,7 +1503,7 @@ function updateBoat(dt) {
 // камера мягко едет за корабликом
 let follow = true;
 // финал и босс: камера всегда смотрит на кораблик; цель и отъезд сглажены экспонентой, угол — облёт вокруг кораблика
-const ORBIT_T = 12;                                  // облёт на 360°, пока уходит вода
+const ORBIT_T = 12;                                  // отъезд и возврат камеры, пока уходит вода
 const camS = { dist: 1, orbit: 0 };
 const camOff = new THREE.Vector3();
 function camOn(x, z, dist, theta, dt, rate = 2.4) {
@@ -1533,11 +1533,11 @@ function followCam(dt) {
   }
   const sc = sun.shadow.camera;
   const shadowHalf = h => { if (sc.right !== h) { Object.assign(sc, { left: -h, right: h, top: h, bottom: -h }); sc.updateProjectionMatrix(); } };
-  if (won && drain > .35 && camS.orbit < ORBIT_T && !boss.st) {         // вода уходит: камера медленно облетает кораблик на 360°, чуть отъезжая
+  if (won && drain > .35 && camS.orbit < ORBIT_T && !boss.st) {         // вода уходит: камера плавно отъезжает от кораблика и возвращается
     camS.orbit += dt;
     const u = clamp01(camS.orbit / ORBIT_T);
     controls.maxDistance = 90; shadowHalf(80);
-    camOn(boat.x, boat.z, 1 + .45 * Math.sin(Math.PI * u), Math.PI * 2 * sstep(0, 1, u), dt);
+    camOn(boat.x, boat.z, 1 + .6 * Math.sin(Math.PI * sstep(0, 1, u)), 0, dt);   // плавно отъезжает назад и возвращается
     if (drain >= 1 && !outroShown) { outroShown = true; outroEl.style.opacity = 1; }
     return;
   }
